@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.2.6';
+const APP_VERSION = 'v1.2.8';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -537,6 +537,37 @@ export default function App() {
     document.body.style.margin = '0';
   }, [isDark]);
 
+  useEffect(() => {
+    try {
+      let meta = document.querySelector('meta[name="viewport"]');
+      if (!meta) {
+        meta = document.createElement('meta');
+        meta.name = 'viewport';
+        document.head.appendChild(meta);
+      }
+      meta.setAttribute(
+        'content',
+        'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover'
+      );
+    } catch {
+      // Ignorar
+    }
+
+    const preventGesture = (e) => {
+      e.preventDefault();
+    };
+    document.addEventListener('gesturestart', preventGesture, { passive: false });
+    document.addEventListener('gesturechange', preventGesture, { passive: false });
+    document.addEventListener('gestureend', preventGesture, { passive: false });
+
+    return () => {
+      document.removeEventListener('gesturestart', preventGesture);
+      document.removeEventListener('gesturechange', preventGesture);
+      document.removeEventListener('gestureend', preventGesture);
+    };
+  }, []);
+
+
   const isOwner = useMemo(
     () => resolveUserRole(sessionUser, selectedRoleMode) === 'dueno',
     [sessionUser, selectedRoleMode]
@@ -582,14 +613,47 @@ export default function App() {
     const remoteTs = new Date(remoteStamp || 0).getTime();
     const localTs = new Date(lastCloudUpdatedAtRef.current || 0).getTime();
 
-    if (
-      forceAccept ||
-      !lastCloudUpdatedAtRef.current ||
-      (remoteStamp && remoteStamp !== lastCloudUpdatedAtRef.current && remoteTs >= localTs - 120000)
-    ) {
-      skipNextCloudPushRef.current = true;
-      lastCloudUpdatedAtRef.current = remoteStamp || new Date().toISOString();
-      setData(remoteNorm);
+    if (forceAccept || !lastCloudUpdatedAtRef.current || (remoteStamp && remoteStamp !== lastCloudUpdatedAtRef.current)) {
+      setData((prevLocal) => {
+        const mergedServicesMap = new Map();
+        (remoteNorm.services || []).forEach((s) => {
+          if (s && s.id) mergedServicesMap.set(s.id, s);
+        });
+        if (remoteTs < localTs) {
+          (prevLocal.services || []).forEach((s) => {
+            if (s && s.id && !mergedServicesMap.has(s.id)) mergedServicesMap.set(s.id, s);
+          });
+        }
+
+        const mergedExpensesMap = new Map();
+        (remoteNorm.expenses || []).forEach((e) => {
+          if (e && e.id) mergedExpensesMap.set(e.id, e);
+        });
+        if (remoteTs < localTs) {
+          (prevLocal.expenses || []).forEach((e) => {
+            if (e && e.id && !mergedExpensesMap.has(e.id)) mergedExpensesMap.set(e.id, e);
+          });
+        }
+
+        const nextMerged = normalizeStoredData({
+          ...remoteNorm,
+          services: Array.from(mergedServicesMap.values()).sort(
+            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          ),
+          expenses: Array.from(mergedExpensesMap.values()).sort(
+            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          ),
+          nextTicketNumber: Math.max(
+            Number(remoteNorm.nextTicketNumber) || 101,
+            Number(prevLocal.nextTicketNumber) || 101
+          ),
+          updatedAt: remoteStamp || new Date().toISOString(),
+        });
+
+        skipNextCloudPushRef.current = true;
+        lastCloudUpdatedAtRef.current = nextMerged.updatedAt;
+        return nextMerged;
+      });
       return true;
     }
     return false;
@@ -844,7 +908,7 @@ export default function App() {
         ? {
             bg: '#07080A',
             headerBg: 'rgba(10, 12, 16, 0.94)',
-            navBg: 'rgba(10, 12, 16, 0.96)',
+            navBg: '#0B0D11',
             card: 'linear-gradient(165deg, #171A20 0%, #101216 65%, #0B0D10 100%)',
             cardSolid: '#111419',
             cardSubtle: '#1A1E26',
@@ -885,7 +949,7 @@ export default function App() {
         : {
             bg: '#F3F4F6',
             headerBg: 'rgba(255, 255, 255, 0.95)',
-            navBg: 'rgba(255, 255, 255, 0.97)',
+            navBg: '#FFFFFF',
             card: 'linear-gradient(165deg, #FFFFFF 0%, #F8FAFC 70%, #EEF2F6 100%)',
             cardSolid: '#FFFFFF',
             cardSubtle: '#ECEFF4',
@@ -2592,7 +2656,7 @@ export default function App() {
         backgroundColor: theme.bg,
         color: theme.textPrimary,
         fontFamily: fontStack,
-        paddingBottom: '104px',
+        paddingBottom: '124px',
         overflowX: 'hidden',
         transition: 'background-color 0.3s ease, color 0.3s ease',
       }}
@@ -6482,17 +6546,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Barra inferior fija: Administrador ve Inicio, Cortes, Estadísticas, Config y "+"; Barbero ve Inicio, Estadísticas, Config y "+" */}
+      {/* Barra inferior fija: color sólido puro, ajustada para iPhone y botón + un poco más grande */}
       <nav
         style={{
           position: 'fixed',
-          bottom: 0,
-          left: 0,
-          right: 0,
+          bottom: '10px',
+          left: '12px',
+          right: '12px',
           zIndex: 30,
           backgroundColor: theme.navBg,
-          borderTop: `1px solid ${theme.border}`,
-          padding: '8px 14px calc(12px + env(safe-area-inset-bottom))',
+          border: `1.5px solid ${theme.borderStrong}`,
+          borderRadius: '22px',
+          padding: '8px 12px calc(10px + env(safe-area-inset-bottom))',
+          boxShadow: theme.heroShadow,
         }}
       >
         <div
@@ -6509,13 +6575,14 @@ export default function App() {
             type="button"
             onClick={() => navigateTab('inicio')}
             style={{
-              background: 'none',
-              border: 'none',
+              background: activeTab === 'inicio' ? theme.cardSubtle : 'none',
+              border: activeTab === 'inicio' ? `1px solid ${theme.border}` : '1px solid transparent',
+              borderRadius: '12px',
               color: activeTab === 'inicio' ? theme.textPrimary : theme.textMuted,
-              fontSize: '11px',
-              fontWeight: activeTab === 'inicio' ? 800 : 600,
+              fontSize: '11.5px',
+              fontWeight: activeTab === 'inicio' ? 900 : 700,
               cursor: 'pointer',
-              padding: '6px 2px',
+              padding: '8px 4px',
             }}
           >
             Inicio
@@ -6526,13 +6593,14 @@ export default function App() {
               type="button"
               onClick={() => navigateTab('movimientos')}
               style={{
-                background: 'none',
-                border: 'none',
+                background: activeTab === 'movimientos' ? theme.cardSubtle : 'none',
+                border: activeTab === 'movimientos' ? `1px solid ${theme.border}` : '1px solid transparent',
+                borderRadius: '12px',
                 color: activeTab === 'movimientos' ? theme.textPrimary : theme.textMuted,
-                fontSize: '11px',
-                fontWeight: activeTab === 'movimientos' ? 800 : 600,
+                fontSize: '11.5px',
+                fontWeight: activeTab === 'movimientos' ? 900 : 700,
                 cursor: 'pointer',
-                padding: '6px 2px',
+                padding: '8px 4px',
               }}
             >
               Cortes
@@ -6543,13 +6611,14 @@ export default function App() {
             type="button"
             onClick={() => navigateTab('estadisticas')}
             style={{
-              background: 'none',
-              border: 'none',
+              background: activeTab === 'estadisticas' ? theme.cardSubtle : 'none',
+              border: activeTab === 'estadisticas' ? `1px solid ${theme.border}` : '1px solid transparent',
+              borderRadius: '12px',
               color: activeTab === 'estadisticas' ? theme.textPrimary : theme.textMuted,
-              fontSize: '11px',
-              fontWeight: activeTab === 'estadisticas' ? 800 : 600,
+              fontSize: '11.5px',
+              fontWeight: activeTab === 'estadisticas' ? 900 : 700,
               cursor: 'pointer',
-              padding: '6px 2px',
+              padding: '8px 4px',
             }}
           >
             Estadísticas
@@ -6559,13 +6628,14 @@ export default function App() {
             type="button"
             onClick={() => navigateTab('config')}
             style={{
-              background: 'none',
-              border: 'none',
+              background: activeTab === 'config' ? theme.cardSubtle : 'none',
+              border: activeTab === 'config' ? `1px solid ${theme.border}` : '1px solid transparent',
+              borderRadius: '12px',
               color: activeTab === 'config' ? theme.textPrimary : theme.textMuted,
-              fontSize: '11px',
-              fontWeight: activeTab === 'config' ? 800 : 600,
+              fontSize: '11.5px',
+              fontWeight: activeTab === 'config' ? 900 : 700,
               cursor: 'pointer',
-              padding: '6px 2px',
+              padding: '8px 4px',
             }}
           >
             Config
@@ -6576,13 +6646,13 @@ export default function App() {
             onClick={openNewServiceModal}
             title="Registrar corte"
             style={{
-              width: '50px',
-              height: '50px',
-              borderRadius: '16px',
+              width: '55px',
+              height: '55px',
+              borderRadius: '18px',
               border: `1.5px solid ${theme.silverBorder}`,
               background: theme.silverBadgeBg,
               color: theme.silverBadgeText,
-              fontSize: '26px',
+              fontSize: '29px',
               fontWeight: 900,
               lineHeight: 1,
               display: 'inline-flex',
