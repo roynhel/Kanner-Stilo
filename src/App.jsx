@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.32';
+const APP_VERSION = 'v1.0.34';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -138,6 +138,7 @@ const DEFAULT_DATA = {
   expenses: [],
   servicePresets: INITIAL_SERVICE_PRESETS,
   expenseTypes: INITIAL_EXPENSE_TYPES,
+  paymentMethods: ['Efectivo', 'Transferencia', 'Fiado'],
   appUsers: INITIAL_APP_USERS,
   nextTicketNumber: 101,
   firstOpenedAt: null,
@@ -340,6 +341,10 @@ const normalizeStoredData = (parsed) => {
       Array.isArray(parsed?.expenseTypes) && parsed.expenseTypes.length > 0
         ? parsed.expenseTypes
         : INITIAL_EXPENSE_TYPES,
+    paymentMethods:
+      Array.isArray(parsed?.paymentMethods) && parsed.paymentMethods.length > 0
+        ? parsed.paymentMethods
+        : ['Efectivo', 'Transferencia', 'Fiado'],
     appUsers: users,
     nextTicketNumber: Number(parsed?.nextTicketNumber) || 101,
     firstOpenedAt: parsed?.firstOpenedAt || new Date().toISOString(),
@@ -655,6 +660,7 @@ export default function App() {
       a: d.activeSessionsByUser || {},
       t: d.nextTicketNumber || 101,
       p: d.defaultCutPrice || 20000,
+      pm: d.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado'],
       h: d.heroTotalDays ?? 30,
       pd: d.weeklyPayDay ?? 1,
     });
@@ -1140,8 +1146,8 @@ export default function App() {
       }
       if (nextTab === activeTab) return;
       const order = isOwner
-        ? ['inicio', 'movimientos', 'estadisticas', 'cobro_semanal', 'gastos', 'todos_movimientos', 'config']
-        : ['inicio', 'movimientos', 'estadisticas', 'config'];
+        ? ['inicio', 'movimientos', 'fiados', 'estadisticas', 'cobro_semanal', 'gastos', 'todos_movimientos', 'config']
+        : ['inicio', 'movimientos', 'fiados', 'estadisticas', 'config'];
       const curIdx = order.indexOf(activeTab);
       const nextIdx = order.indexOf(nextTab);
       setSlideDir(nextIdx >= curIdx ? 'right' : 'left');
@@ -1164,6 +1170,7 @@ export default function App() {
   const [svcBarberUsername, setSvcBarberUsername] = useState('');
   const [svcName, setSvcName] = useState('');
   const [svcClientName, setSvcClientName] = useState('');
+  const [svcPaymentMethod, setSvcPaymentMethod] = useState('Efectivo');
   const [svcPriceInput, setSvcPriceInput] = useState('');
   const [svcError, setSvcError] = useState('');
   const [serviceToDelete, setServiceToDelete] = useState(null);
@@ -1210,6 +1217,7 @@ export default function App() {
     String(data.heroTotalDays !== undefined ? data.heroTotalDays : 30)
   );
   const [newServicePreset, setNewServicePreset] = useState('');
+  const [newPaymentMethodInput, setNewPaymentMethodInput] = useState('');
   const [newExpenseTypeInput, setNewExpenseTypeInput] = useState('');
   const [resetStep, setResetStep] = useState(0);
   const [customAnonKey, setCustomAnonKey] = useState(() => {
@@ -1238,6 +1246,7 @@ export default function App() {
     precioCorte: false,
     totalDiasHero: false,
     gastosTipos: false,
+    metodosPago: false,
     servicios: false,
     respaldo: false,
   });
@@ -1671,8 +1680,10 @@ export default function App() {
     const basePrice = Number(data.defaultCutPrice) || 20000;
     setEditingServiceId(null);
     setSvcBarberUsername(defaultBarber);
+    const firstPm = (data.paymentMethods && data.paymentMethods[0]) || 'Efectivo';
     setSvcName(basePreset);
     setSvcClientName('');
+    setSvcPaymentMethod(firstPm);
     setSvcPriceInput(basePrice.toLocaleString('es-CO'));
     setSvcError('');
     setShowServiceModal(true);
@@ -1684,6 +1695,7 @@ export default function App() {
     setSvcBarberUsername(svc.barberUsername || sessionUser?.username || 'barbero1');
     setSvcName(svc.serviceName || '');
     setSvcClientName(svc.clientName || '');
+    setSvcPaymentMethod(svc.paymentMethod || 'Efectivo');
     setSvcPriceInput(basePrice.toLocaleString('es-CO'));
     setSvcError('');
     setShowServiceModal(true);
@@ -1694,8 +1706,14 @@ export default function App() {
     setSvcError('');
 
     const cleanService = svcName.trim();
+    const chosenPaymentMethod = (svcPaymentMethod || 'Efectivo').trim();
+    const cleanClient = svcClientName.trim();
     if (!cleanService) {
       setSvcError('Escribe o elige el corte.');
+      return;
+    }
+    if (chosenPaymentMethod.toLowerCase() === 'fiado' && !cleanClient) {
+      setSvcError('Cuando el corte es fiado debes indicar de qué cliente es.');
       return;
     }
 
@@ -1734,8 +1752,9 @@ export default function App() {
                 barberShare,
                 shopShare,
                 serviceName: cleanService,
+                paymentMethod: chosenPaymentMethod,
                 price: amount,
-                clientName: svcClientName.trim(),
+                clientName: cleanClient,
                 updatedBy: actorLabel,
               }
             : s
@@ -1754,8 +1773,9 @@ export default function App() {
         barberShare,
         shopShare,
         serviceName: cleanService,
+        paymentMethod: chosenPaymentMethod,
         price: amount,
-        clientName: svcClientName.trim(),
+        clientName: cleanClient,
         createdAt: new Date().toISOString(),
         createdBy: actorLabel,
         createdByUsername: sanitizeUsernameInput(sessionUser?.username),
@@ -3071,6 +3091,7 @@ export default function App() {
 
             {[
               { id: 'inicio', label: 'Inicio', ownerOnly: false },
+              { id: 'fiados', label: 'Cortes fiados', ownerOnly: false },
               ...(isOwner
                 ? [
                     { id: 'movimientos', label: 'Todos los cortes (Últimos 30 días)', ownerOnly: true },
@@ -3579,7 +3600,8 @@ export default function App() {
                         </div>
                         <div style={{ fontSize: '12px', color: theme.textSecondary, marginTop: '2px' }}>
                           {svc.barberName || svc.barberUsername}
-                          {svc.clientName ? ` • ${svc.clientName}` : ''}
+                          {` • ${svc.paymentMethod || 'Efectivo'}`}
+                          {svc.clientName ? ` • Cliente: ${svc.clientName}` : ''}
                         </div>
                         <div style={{ fontSize: '10.5px', color: theme.textMuted, marginTop: '2px' }}>
                           {formatDateTimeLabel(svc.createdAt)} • Toca para ver detalle
@@ -4065,6 +4087,277 @@ export default function App() {
             )}
           </div>
         )}
+
+        {/* ================= PANTALLA CORTES FIADOS (ADMINISTRADOR Y BARBERO) ================= */}
+        {activeTab === 'fiados' && (() => {
+          const basePool = isOwner
+            ? data.services
+            : data.services.filter((s) => {
+                const myUser = sanitizeUsernameInput(sessionUser?.username);
+                return (
+                  sanitizeUsernameInput(s.barberUsername) === myUser ||
+                  sanitizeUsernameInput(s.createdByUsername) === myUser
+                );
+              });
+
+          let totalEfectivo = 0;
+          let totalTransferencia = 0;
+          let totalFiado = 0;
+          const fiadoList = [];
+          const debtorsMap = {};
+
+          basePool.forEach((s) => {
+            const pm = (s.paymentMethod || 'Efectivo').trim();
+            const pmLower = pm.toLowerCase();
+            const amt = Number(s.price) || 0;
+            if (pmLower === 'fiado') {
+              totalFiado += amt;
+              fiadoList.push(s);
+              const clientKey = (s.clientName || 'Cliente sin nombre').trim();
+              if (!debtorsMap[clientKey]) {
+                debtorsMap[clientKey] = {
+                  clientName: clientKey,
+                  totalOwed: 0,
+                  cutsCount: 0,
+                };
+              }
+              debtorsMap[clientKey].totalOwed += amt;
+              debtorsMap[clientKey].cutsCount += 1;
+            } else if (pmLower.includes('transf')) {
+              totalTransferencia += amt;
+            } else {
+              totalEfectivo += amt;
+            }
+          });
+
+          const debtorsList = Object.values(debtorsMap).sort((a, b) => b.totalOwed - a.totalOwed);
+
+          const handleMarkFiadoPaid = (svcId, payMethod = 'Efectivo') => {
+            setData((prev) => ({
+              ...prev,
+              services: (prev.services || []).map((item) =>
+                item.id === svcId
+                  ? {
+                      ...item,
+                      paymentMethod: payMethod,
+                      paidAt: new Date().toISOString(),
+                      updatedBy: actorLabel,
+                    }
+                  : item
+              ),
+              updatedAt: new Date().toISOString(),
+            }));
+            showToast(`Corte fiado cobrado (${payMethod})`);
+          };
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <h2 style={{ fontSize: '19px', fontWeight: 900, margin: 0 }}>Cortes fiados</h2>
+                  <p style={{ fontSize: '11.5px', color: theme.textSecondary, margin: '3px 0 0' }}>
+                    {isOwner ? 'Todos los fiados y métodos de pago' : 'Tus cortes fiados por cobrar'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTab('inicio')}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: '10px',
+                    border: `1px solid ${theme.borderStrong}`,
+                    backgroundColor: theme.cardSolid,
+                    color: theme.textPrimary,
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ← Inicio
+                </button>
+              </div>
+
+              {/* Resumen de Efectivo, Transferencia y Fiado */}
+              <section
+                className="card-spring-in"
+                style={{
+                  background: theme.heroCard,
+                  border: `1.5px solid ${theme.heroBorder}`,
+                  borderRadius: '20px',
+                  padding: '16px',
+                  boxShadow: theme.heroShadow,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 800, color: theme.heroLabel, textTransform: 'uppercase' }}>
+                    Total fiado por cobrar
+                  </span>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      color: theme.heroPillText,
+                      background: theme.heroPillBg,
+                      border: `1px solid ${theme.heroPillBorder}`,
+                      padding: '3px 9px',
+                      borderRadius: '999px',
+                    }}
+                  >
+                    {fiadoList.length} {fiadoList.length === 1 ? 'corte fiado' : 'cortes fiados'}
+                  </span>
+                </div>
+
+                <div style={{ fontSize: '26px', fontWeight: 900, color: theme.heroAmountColor }}>
+                  {renderMoney(totalFiado)}
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
+                  <div style={{ background: theme.heroSubCard, border: `1px solid ${theme.heroSubBorder}`, borderRadius: '11px', padding: '8px' }}>
+                    <div style={{ fontSize: '10px', color: theme.heroMuted, fontWeight: 700 }}>Efectivo</div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                      {renderMoney(totalEfectivo)}
+                    </div>
+                  </div>
+                  <div style={{ background: theme.heroSubCard, border: `1px solid ${theme.heroSubBorder}`, borderRadius: '11px', padding: '8px' }}>
+                    <div style={{ fontSize: '10px', color: theme.heroMuted, fontWeight: 700 }}>Transferencia</div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                      {renderMoney(totalTransferencia)}
+                    </div>
+                  </div>
+                  <div style={{ background: theme.heroSubCard, border: `1px solid ${theme.heroSubBorder}`, borderRadius: '11px', padding: '8px' }}>
+                    <div style={{ fontSize: '10px', color: theme.heroMuted, fontWeight: 700 }}>Fiado</div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                      {renderMoney(totalFiado)}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* A quiénes se les debe cobrar y cuánto en total */}
+              <section
+                style={{
+                  background: theme.card,
+                  border: `1px solid ${theme.borderStrong}`,
+                  borderRadius: '18px',
+                  padding: '14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                  boxShadow: theme.cardShadow,
+                }}
+              >
+                <div style={{ fontSize: '14px', fontWeight: 800 }}>
+                  Clientes que deben cobrar ({debtorsList.length})
+                </div>
+                {debtorsList.length === 0 ? (
+                  <div style={{ fontSize: '12px', color: theme.textMuted }}>
+                    No hay clientes con cortes fiados pendientes.
+                  </div>
+                ) : (
+                  debtorsList.map((d) => (
+                    <div
+                      key={d.clientName}
+                      style={{
+                        backgroundColor: theme.cardSubtle,
+                        border: `1px solid ${theme.border}`,
+                        borderRadius: '12px',
+                        padding: '10px 12px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13.5px', fontWeight: 800 }}>{d.clientName}</div>
+                        <div style={{ fontSize: '11px', color: theme.textSecondary }}>
+                          {d.cutsCount} {d.cutsCount === 1 ? 'corte fiado' : 'cortes fiados'}
+                        </div>
+                      </div>
+                      <strong style={{ fontSize: '15px', fontWeight: 900, color: theme.danger }}>
+                        {renderMoney(d.totalOwed)}
+                      </strong>
+                    </div>
+                  ))
+                )}
+              </section>
+
+              {/* Detalle de cada corte fiado */}
+              {fiadoList.map((svc) => (
+                <div
+                  key={svc.id}
+                  style={{
+                    background: theme.card,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: '16px',
+                    padding: '13px 14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                    boxShadow: theme.cardShadow,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '14px', fontWeight: 800 }}>
+                        #{svc.ticketNumber} • {svc.serviceName}
+                      </div>
+                      <div style={{ fontSize: '12px', color: theme.danger, fontWeight: 800, marginTop: '2px' }}>
+                        Cliente: {svc.clientName || 'Sin nombre'}
+                      </div>
+                      <div style={{ fontSize: '11px', color: theme.textSecondary, marginTop: '2px' }}>
+                        {svc.barberName || svc.barberUsername} • {formatDateTimeLabel(svc.createdAt)}
+                      </div>
+                    </div>
+                    <strong style={{ fontSize: '15px', fontWeight: 900, color: theme.danger }}>
+                      {renderMoney(svc.price)}
+                    </strong>
+                  </div>
+
+                  {canModifyRecord(svc) && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => handleMarkFiadoPaid(svc.id, 'Efectivo')}
+                        style={{
+                          padding: '8px',
+                          borderRadius: '10px',
+                          border: `1px solid ${theme.success}`,
+                          backgroundColor: theme.successBg,
+                          color: theme.success,
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Cobrado en Efectivo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMarkFiadoPaid(svc.id, 'Transferencia')}
+                        style={{
+                          padding: '8px',
+                          borderRadius: '10px',
+                          border: `1px solid ${theme.borderStrong}`,
+                          background: theme.silverSoft,
+                          color: theme.textPrimary,
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Cobrado en Transferencia
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          );
+        })()}
 
         {/* ================= PANTALLA ESTADÍSTICAS (ADMINISTRADOR Y BARBERO) ================= */}
         {activeTab === 'estadisticas' && (
@@ -5583,11 +5876,26 @@ export default function App() {
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', width: '92px' }}>
                           <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={b.commissionPct ?? 50}
-                            onChange={(e) => handleUpdateBarberPct(b.id, e.target.value)}
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            maxLength={3}
+                            value={String(b.commissionPct ?? 0)}
+                            onFocus={(e) => {
+                              if (String(e.target.value) === '0') {
+                                handleUpdateBarberPct(b.id, '');
+                              }
+                            }}
+                            onChange={(e) => {
+                              const digitsOnly = String(e.target.value || '').replace(/[^0-9]/g, '');
+                              if (digitsOnly === '') {
+                                handleUpdateBarberPct(b.id, 0);
+                                return;
+                              }
+                              const stripped = digitsOnly.replace(/^0+(?=\d)/, '');
+                              const clamped = Math.max(0, Math.min(100, Number(stripped)));
+                              handleUpdateBarberPct(b.id, clamped);
+                            }}
                             style={{ ...baseInputStyle, padding: '6px 8px', textAlign: 'right', fontWeight: 800 }}
                           />
                           <span style={{ fontWeight: 800, fontSize: '13px' }}>%</span>
@@ -5712,6 +6020,107 @@ export default function App() {
                       Aplicar
                     </button>
                   </div>
+                </CollapsibleSection>
+
+                <CollapsibleSection
+                  title="Métodos de pago (Efectivo, Transferencia, Fiado)"
+                  subtitle={`${(data.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado']).join(' • ')}`}
+                  isOpen={openCfg.metodosPago}
+                  onToggle={() => toggleCfg('metodosPago')}
+                  theme={theme}
+                >
+                  <div style={{ fontSize: '11.5px', color: theme.textSecondary }}>
+                    Configura las opciones disponibles al registrar un corte para administrador y barbero:
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {(data.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado']).map((pm) => {
+                      const isCore = ['efectivo', 'transferencia', 'fiado'].includes(String(pm || '').toLowerCase());
+                      return (
+                        <span
+                          key={pm}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '5px 10px',
+                            borderRadius: '999px',
+                            background: theme.silverSoft,
+                            border: `1px solid ${theme.borderStrong}`,
+                            fontSize: '11.5px',
+                            fontWeight: 800,
+                          }}
+                        >
+                          <span>{pm}</span>
+                          {!isCore && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setData((prev) => ({
+                                  ...prev,
+                                  paymentMethods: (prev.paymentMethods || []).filter((item) => item !== pm),
+                                  updatedAt: new Date().toISOString(),
+                                }))
+                              }
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: theme.textSecondary,
+                                cursor: 'pointer',
+                                fontSize: '11px',
+                                padding: 0,
+                              }}
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = newPaymentMethodInput.trim();
+                      if (!clean) return;
+                      const existing = data.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado'];
+                      if (existing.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+                        setNewPaymentMethodInput('');
+                        return;
+                      }
+                      setData((prev) => ({
+                        ...prev,
+                        paymentMethods: [...existing, clean],
+                        updatedAt: new Date().toISOString(),
+                      }));
+                      setNewPaymentMethodInput('');
+                      showToast(`Método de pago "${clean}" agregado`);
+                    }}
+                    style={{ display: 'flex', gap: '7px' }}
+                  >
+                    <input
+                      type="text"
+                      placeholder="Ej: Nequi / Daviplata..."
+                      value={newPaymentMethodInput}
+                      onChange={(e) => setNewPaymentMethodInput(e.target.value)}
+                      style={{ ...baseInputStyle, flex: 1 }}
+                    />
+                    <button
+                      type="submit"
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        border: `1px solid ${theme.silverBorder}`,
+                        background: theme.silverBadgeBg,
+                        color: theme.silverBadgeText,
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      + Agregar
+                    </button>
+                  </form>
                 </CollapsibleSection>
 
                 <CollapsibleSection
@@ -6094,6 +6503,10 @@ export default function App() {
                 <strong>{selectedServiceDetail.barberName || selectedServiceDetail.barberUsername}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: theme.textSecondary }}>Método de pago:</span>
+                <strong>{selectedServiceDetail.paymentMethod || 'Efectivo'}</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: theme.textSecondary }}>Cliente:</span>
                 <strong>{selectedServiceDetail.clientName || 'Sin nombre'}</strong>
               </div>
@@ -6340,13 +6753,74 @@ export default function App() {
               />
             </div>
 
-            <input
-              type="text"
-              placeholder="Nombre del cliente (opcional)"
-              value={svcClientName}
-              onChange={(e) => setSvcClientName(e.target.value)}
-              style={baseInputStyle}
-            />
+            <div>
+              <label style={{ fontSize: '11px', color: theme.textSecondary, display: 'block', marginBottom: '5px' }}>
+                Método de pago
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                {(data.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado']).map((pm) => {
+                  const selected = svcPaymentMethod === pm;
+                  return (
+                    <button
+                      key={pm}
+                      type="button"
+                      onClick={() => {
+                        setSvcPaymentMethod(pm);
+                        if (svcError) setSvcError('');
+                      }}
+                      style={{
+                        padding: '8px 6px',
+                        borderRadius: '10px',
+                        border: selected ? `1.5px solid ${theme.borderStrong}` : `1px solid ${theme.border}`,
+                        background: selected ? theme.silverBadgeBg : theme.cardSubtle,
+                        color: selected ? theme.silverBadgeText : theme.textSecondary,
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {pm}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label
+                style={{
+                  fontSize: '11px',
+                  color: svcPaymentMethod.toLowerCase() === 'fiado' ? theme.danger : theme.textSecondary,
+                  fontWeight: svcPaymentMethod.toLowerCase() === 'fiado' ? 800 : 400,
+                  display: 'block',
+                  marginBottom: '4px',
+                }}
+              >
+                {svcPaymentMethod.toLowerCase() === 'fiado'
+                  ? '¿De qué cliente es el corte fiado? *'
+                  : 'Nombre del cliente (opcional)'}
+              </label>
+              <input
+                type="text"
+                placeholder={
+                  svcPaymentMethod.toLowerCase() === 'fiado'
+                    ? 'Escribe el nombre del cliente que queda debiendo *'
+                    : 'Nombre del cliente (opcional)'
+                }
+                value={svcClientName}
+                onChange={(e) => {
+                  setSvcClientName(e.target.value);
+                  if (svcError) setSvcError('');
+                }}
+                style={{
+                  ...baseInputStyle,
+                  border:
+                    svcPaymentMethod.toLowerCase() === 'fiado' && !svcClientName.trim()
+                      ? `1.5px solid ${theme.danger}`
+                      : `1px solid ${theme.border}`,
+                }}
+              />
+            </div>
 
             <button
               type="submit"
@@ -6436,19 +6910,64 @@ export default function App() {
 
             <div>
               <label style={{ fontSize: '11px', color: theme.textSecondary, display: 'block', marginBottom: '4px' }}>
-                Tipo de gasto
+                Tipo de gasto (elige uno o escribe el que quieras)
               </label>
-              <select
-                value={expType || data.expenseTypes?.[0] || 'Otros gastos'}
-                onChange={(e) => setExpType(e.target.value)}
-                style={baseInputStyle}
-              >
-                {(data.expenseTypes || INITIAL_EXPENSE_TYPES).map((tp) => (
-                  <option key={tp} value={tp}>
-                    {tp}
-                  </option>
-                ))}
-              </select>
+              <input
+                type="text"
+                placeholder="Escribe el tipo de gasto..."
+                value={expType}
+                onChange={(e) => {
+                  setExpType(e.target.value);
+                  if (expError) setExpError('');
+                }}
+                style={{ ...baseInputStyle, fontWeight: 800, marginBottom: '6px' }}
+              />
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                {(data.expenseTypes || INITIAL_EXPENSE_TYPES).map((tp) => {
+                  const selected = expType === tp;
+                  return (
+                    <button
+                      key={tp}
+                      type="button"
+                      onClick={() => {
+                        setExpType(tp);
+                        if (expError) setExpError('');
+                      }}
+                      style={{
+                        padding: '5px 9px',
+                        borderRadius: '999px',
+                        border: selected ? `1.5px solid ${theme.borderStrong}` : `1px solid ${theme.border}`,
+                        background: selected ? theme.silverBadgeBg : theme.cardSubtle,
+                        color: selected ? theme.silverBadgeText : theme.textSecondary,
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {tp}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpType('');
+                    if (expError) setExpError('');
+                  }}
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: '999px',
+                    border: !expType ? `1.5px solid ${theme.borderStrong}` : `1px solid ${theme.border}`,
+                    background: !expType ? theme.silverBadgeBg : theme.cardSubtle,
+                    color: !expType ? theme.silverBadgeText : theme.textSecondary,
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Otro (escribir)
+                </button>
+              </div>
             </div>
 
             <input
@@ -6689,7 +7208,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  const cleanInit = { ...DEFAULT_DATA, firstOpenedAt: new Date().toISOString() };
+                  const cleanInit = {
+                    ...DEFAULT_DATA,
+                    appUsers: Array.isArray(data.appUsers) && data.appUsers.length > 0
+                      ? data.appUsers
+                      : INITIAL_APP_USERS,
+                    firstOpenedAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                  };
                   setData(cleanInit);
                   setResetStep(0);
                   showToast('Datos reiniciados');
