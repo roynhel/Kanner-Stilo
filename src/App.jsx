@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.29';
+const APP_VERSION = 'v1.0.30';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -133,6 +133,7 @@ const DEFAULT_DATA = {
   heroTotalDays: 30,
   weeklyPayDay: 1, // 0=Dom, 1=Lun, ..., 6=Sab
   weeklyPaidByCycle: {}, // { [cycleKey]: { [barberUsername]: true } }
+  activeSessionsByUser: {}, // { [username]: { deviceId: string, loggedAt: string } }
   services: [],
   expenses: [],
   servicePresets: INITIAL_SERVICE_PRESETS,
@@ -324,6 +325,10 @@ const normalizeStoredData = (parsed) => {
     weeklyPaidByCycle:
       parsed?.weeklyPaidByCycle && typeof parsed.weeklyPaidByCycle === 'object'
         ? parsed.weeklyPaidByCycle
+        : {},
+    activeSessionsByUser:
+      parsed?.activeSessionsByUser && typeof parsed.activeSessionsByUser === 'object'
+        ? parsed.activeSessionsByUser
         : {},
     services: Array.isArray(parsed?.services) ? parsed.services : [],
     expenses: Array.isArray(parsed?.expenses) ? parsed.expenses : [],
@@ -623,9 +628,36 @@ export default function App() {
     [isOwner, sessionUser]
   );
 
+  const deviceIdRef = useRef((() => {
+    try {
+      let existing = localStorage.getItem('kanner_stilo_device_id_v1');
+      if (!existing) {
+        existing = `dev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        localStorage.setItem('kanner_stilo_device_id_v1', existing);
+      }
+      return existing;
+    } catch {
+      return `dev-${Math.random().toString(36).slice(2, 8)}`;
+    }
+  })());
+  const dataRef = useRef(data);
+  dataRef.current = data;
   const skipNextCloudPushRef = useRef(false);
   const lastCloudUpdatedAtRef = useRef(data.updatedAt || null);
   const isInitialMountRef = useRef(true);
+
+  const getStateFingerprint = (d) =>
+    JSON.stringify({
+      s: (d.services || []).map((x) => [x.id, x.price, x.serviceName, x.barberUsername]),
+      e: (d.expenses || []).map((x) => [x.id, x.amount, x.type]),
+      u: (d.appUsers || []).map((x) => [x.id, x.username, x.pin, x.role, x.commissionPct, x.active]),
+      w: d.weeklyPaidByCycle || {},
+      a: d.activeSessionsByUser || {},
+      t: d.nextTicketNumber || 101,
+      p: d.defaultCutPrice || 20000,
+      h: d.heroTotalDays ?? 30,
+      pd: d.weeklyPayDay ?? 1,
+    });
 
   const applyRemoteRowIfNewer = useCallback((row, forceAccept = false) => {
     if (!row || !row.data || typeof row.data !== 'object') return false;
@@ -633,50 +665,54 @@ export default function App() {
 
     const remoteNorm = normalizeStoredData(row.data);
     const remoteStamp = remoteNorm.updatedAt || row.updated_at || '';
-    const remoteTs = new Date(remoteStamp || 0).getTime();
-    const localTs = new Date(lastCloudUpdatedAtRef.current || 0).getTime();
+    const prevLocal = dataRef.current;
 
-    if (forceAccept || !lastCloudUpdatedAtRef.current || (remoteStamp && remoteStamp !== lastCloudUpdatedAtRef.current)) {
-      setData((prevLocal) => {
-        const mergedServicesMap = new Map();
-        (remoteNorm.services || []).forEach((s) => {
-          if (s && s.id) mergedServicesMap.set(s.id, s);
-        });
-        if (remoteTs < localTs) {
-          (prevLocal.services || []).forEach((s) => {
-            if (s && s.id && !mergedServicesMap.has(s.id)) mergedServicesMap.set(s.id, s);
-          });
-        }
+    if (!forceAccept && remoteStamp && remoteStamp === lastCloudUpdatedAtRef.current) {
+      return false;
+    }
 
-        const mergedExpensesMap = new Map();
-        (remoteNorm.expenses || []).forEach((e) => {
-          if (e && e.id) mergedExpensesMap.set(e.id, e);
-        });
-        if (remoteTs < localTs) {
-          (prevLocal.expenses || []).forEach((e) => {
-            if (e && e.id && !mergedExpensesMap.has(e.id)) mergedExpensesMap.set(e.id, e);
-          });
-        }
+    const mergedServicesMap = new Map();
+    (prevLocal.services || []).forEach((s) => {
+      if (s && s.id) mergedServicesMap.set(s.id, s);
+    });
+    (remoteNorm.services || []).forEach((s) => {
+      if (s && s.id) mergedServicesMap.set(s.id, s);
+    });
 
-        const nextMerged = normalizeStoredData({
-          ...remoteNorm,
-          services: Array.from(mergedServicesMap.values()).sort(
-            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-          ),
-          expenses: Array.from(mergedExpensesMap.values()).sort(
-            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-          ),
-          nextTicketNumber: Math.max(
-            Number(remoteNorm.nextTicketNumber) || 101,
-            Number(prevLocal.nextTicketNumber) || 101
-          ),
-          updatedAt: remoteStamp || new Date().toISOString(),
-        });
+    const mergedExpensesMap = new Map();
+    (prevLocal.expenses || []).forEach((e) => {
+      if (e && e.id) mergedExpensesMap.set(e.id, e);
+    });
+    (remoteNorm.expenses || []).forEach((e) => {
+      if (e && e.id) mergedExpensesMap.set(e.id, e);
+    });
 
-        skipNextCloudPushRef.current = true;
-        lastCloudUpdatedAtRef.current = nextMerged.updatedAt;
-        return nextMerged;
-      });
+    const mergedActiveSessions = {
+      ...(remoteNorm.activeSessionsByUser || {}),
+      ...(prevLocal.activeSessionsByUser || {}),
+    };
+
+    const nextMerged = normalizeStoredData({
+      ...remoteNorm,
+      services: Array.from(mergedServicesMap.values()).sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      ),
+      expenses: Array.from(mergedExpensesMap.values()).sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      ),
+      activeSessionsByUser: mergedActiveSessions,
+      nextTicketNumber: Math.max(
+        Number(remoteNorm.nextTicketNumber) || 101,
+        Number(prevLocal.nextTicketNumber) || 101
+      ),
+      updatedAt: remoteStamp || new Date().toISOString(),
+    });
+
+    lastCloudUpdatedAtRef.current = nextMerged.updatedAt;
+
+    if (getStateFingerprint(nextMerged) !== getStateFingerprint(prevLocal)) {
+      skipNextCloudPushRef.current = true;
+      setData(nextMerged);
       return true;
     }
     return false;
@@ -819,8 +855,8 @@ export default function App() {
     document.addEventListener('visibilitychange', onFocusOrVisible);
 
     const pollTimer = setInterval(() => {
-      pullCloud(false);
-    }, 2500);
+      if (document.visibilityState === 'visible') pullCloud(false);
+    }, 4000);
 
     let rtChannel = null;
     try {
@@ -1294,6 +1330,30 @@ export default function App() {
           sanitizeSixDigitPin(u.pin) === cleanPin
       );
 
+      if (matched) {
+        const activeSessions =
+          (dataRef.current.activeSessionsByUser && typeof dataRef.current.activeSessionsByUser === 'object')
+            ? dataRef.current.activeSessionsByUser
+            : {};
+        const existingLock = activeSessions[cleanUser];
+        const lockAgeMs = existingLock?.loggedAt
+          ? Date.now() - new Date(existingLock.loggedAt).getTime()
+          : Infinity;
+        const isLockedOnAnotherDevice =
+          existingLock &&
+          existingLock.deviceId &&
+          existingLock.deviceId !== deviceIdRef.current &&
+          Number.isFinite(lockAgeMs) &&
+          lockAgeMs < 12 * 60 * 60 * 1000;
+
+        if (isLockedOnAnotherDevice) {
+          setLoginError(
+            `El perfil @${cleanUser} ya está abierto en otro dispositivo. Entra con otro perfil (ej: barbero2 o admin2) o cierra sesión allá primero.`
+          );
+          return;
+        }
+      }
+
       if (!matched) {
         setLoginError('Usuario o PIN de 6 dígitos incorrecto (o usuario inactivo).');
         return;
@@ -1331,6 +1391,17 @@ export default function App() {
         // Ignorar
       }
 
+      setData((prev) => ({
+        ...prev,
+        activeSessionsByUser: {
+          ...(prev.activeSessionsByUser || {}),
+          [cleanUser]: {
+            deviceId: deviceIdRef.current,
+            loggedAt: new Date().toISOString(),
+          },
+        },
+        updatedAt: new Date().toISOString(),
+      }));
       setSessionUser(sessionObj);
       setLoginPin('');
       setActiveTab('inicio');
@@ -1341,7 +1412,19 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    const activeU = sanitizeUsernameInput(sessionUser?.username);
     setDrawerOpen(false);
+    if (activeU) {
+      setData((prev) => {
+        const nextMap = { ...(prev.activeSessionsByUser || {}) };
+        delete nextMap[activeU];
+        return {
+          ...prev,
+          activeSessionsByUser: nextMap,
+          updatedAt: new Date().toISOString(),
+        };
+      });
+    }
     try {
       localStorage.removeItem(SESSION_USER_KEY);
     } catch {
