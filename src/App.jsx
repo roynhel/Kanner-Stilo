@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.2.8';
+const APP_VERSION = 'v1.0.29';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -10,22 +10,45 @@ const SESSION_USER_KEY = 'kanner_stilo_pin_session_v1';
 const DEVICE_THEME_KEY = 'kanner_stilo_device_theme_v1';
 
 const SUPABASE_URL = 'https://vvmggofxxdwmdlwajriy.supabase.co';
-const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_A07bz-W0ARO-v2E5CgmBvw_But-qjHL';
+const SUPABASE_PUBLISHABLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2bWdnb2Z4eGR3bWRsd2Fqcml5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwMjIyODQsImV4cCI6MjExMjU5ODI4NH0.gCWNfcnTxZA2rLmHNBczUR0OoADBeOzBF7qGdeT7cL0';
 
 const resolvedInitialKey = (() => {
   try {
     const savedKey = localStorage.getItem('kanner_stilo_custom_anon_key_v1');
-    if (savedKey && savedKey.trim()) return savedKey.trim();
+    if (savedKey && savedKey.trim().startsWith('eyJ')) return savedKey.trim();
   } catch {
     // Ignorar
   }
   return SUPABASE_PUBLISHABLE_KEY;
 })();
 
-const supabase = createClient(SUPABASE_URL, resolvedInitialKey, {
+const getActiveSupabaseKey = () => {
+  try {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const urlKey = params.get('key') || params.get('anon_key');
+      if (urlKey && urlKey.trim()) {
+        localStorage.setItem('kanner_stilo_custom_anon_key_v1', urlKey.trim());
+        return urlKey.trim();
+      }
+    }
+    const savedKey = localStorage.getItem('kanner_stilo_custom_anon_key_v1');
+    if (savedKey && savedKey.trim().startsWith('eyJ')) return savedKey.trim();
+  } catch {
+    // Ignorar
+  }
+  return SUPABASE_PUBLISHABLE_KEY;
+};
+
+const supabase = createClient(SUPABASE_URL, getActiveSupabaseKey(), {
   auth: {
-    persistSession: true,
-    autoRefreshToken: true,
+    persistSession: false,
+    autoRefreshToken: false,
+  },
+  global: {
+    headers: {
+      apikey: getActiveSupabaseKey(),
+    },
   },
 });
 
@@ -719,11 +742,7 @@ export default function App() {
     let cancelled = false;
 
     const pullCloud = async (firstLoad = false) => {
-      if (cloudBlockedRef.current) {
-        setSyncStatus('offline');
-        return;
-      }
-      setSyncStatus('syncing');
+      if (firstLoad) setSyncStatus('syncing');
       try {
         const { data: row, error } = await supabase
           .from(SYNC_TABLE)
@@ -733,16 +752,16 @@ export default function App() {
 
         if (cancelled) return;
         if (error) {
-          if (error.status === 401 || String(error.message || '').toLowerCase().includes('unauthorized')) {
-            cloudBlockedRef.current = true;
-            setCloudAuthError('Supabase devolvió 401 (Unauthorized) en kanner_stilo_sync. Revisa la clave anon o políticas RLS.');
-            setSyncStatus('offline');
-          } else {
-            setSyncStatus('offline');
-          }
+          const errText = `${error.status || ''} ${error.code || ''} ${error.message || ''}`.trim();
+          cloudBlockedRef.current = true;
+          setCloudAuthError(
+            `Error de nube (${errText}). Pega tu clave anon (eyJ...) de Supabase en Configuración o ejecuta el SQL de permisos.`
+          );
+          setSyncStatus('offline');
           return;
         }
 
+        cloudBlockedRef.current = false;
         setCloudAuthError('');
         if (row && row.data && typeof row.data === 'object' && Object.keys(row.data).length > 0) {
           applyRemoteRowIfNewer(row, firstLoad);
@@ -758,18 +777,21 @@ export default function App() {
             data: initialPayload,
             updated_at: initialPayload.updatedAt,
           });
-          if (upErr && (upErr.status === 401 || String(upErr.message || '').toLowerCase().includes('unauthorized'))) {
+          if (upErr) {
+            const upText = `${upErr.status || ''} ${upErr.code || ''} ${upErr.message || ''}`.trim();
             cloudBlockedRef.current = true;
-            setCloudAuthError('Supabase devolvió 401 (Unauthorized) al guardar en kanner_stilo_sync.');
+            setCloudAuthError(`Error al subir a la nube (${upText}).`);
             setSyncStatus('offline');
           } else {
-            setSyncStatus(upErr ? 'offline' : 'synced');
+            setSyncStatus('synced');
           }
         } else {
           setSyncStatus('synced');
         }
-      } catch {
-        if (!cancelled) setSyncStatus('offline');
+      } catch (e) {
+        if (!cancelled) {
+          setSyncStatus('offline');
+        }
       }
     };
 
@@ -797,7 +819,7 @@ export default function App() {
     document.addEventListener('visibilitychange', onFocusOrVisible);
 
     const pollTimer = setInterval(() => {
-      if (!cloudBlockedRef.current) pullCloud(false);
+      pullCloud(false);
     }, 2500);
 
     let rtChannel = null;
@@ -812,8 +834,10 @@ export default function App() {
           filter: `id=eq.${SYNC_ROW_ID}`,
         },
         (payload) => {
-          if (cancelled || cloudBlockedRef.current) return;
+          if (cancelled) return;
           if (payload?.new) {
+            cloudBlockedRef.current = false;
+            setCloudAuthError('');
             applyRemoteRowIfNewer(payload.new, false);
             setSyncStatus('synced');
           }
@@ -840,8 +864,10 @@ export default function App() {
   }, [applyRemoteRowIfNewer, sessionUser]);
 
   useEffect(() => {
-    const nowIso = data.updatedAt || new Date().toISOString();
-    const stampedData = { ...data, updatedAt: nowIso };
+    const nowIso = new Date().toISOString();
+    const stampedData = skipNextCloudPushRef.current
+      ? { ...data, updatedAt: data.updatedAt || nowIso }
+      : { ...data, updatedAt: nowIso };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stampedData));
       if (typeof BroadcastChannel !== 'undefined') {
@@ -858,7 +884,7 @@ export default function App() {
       return;
     }
 
-    if (!sessionUser || cloudBlockedRef.current) return;
+    if (!sessionUser) return;
 
     if (skipNextCloudPushRef.current) {
       skipNextCloudPushRef.current = false;
@@ -866,29 +892,27 @@ export default function App() {
     }
 
     const pushTimer = setTimeout(async () => {
-      if (cloudBlockedRef.current) return;
-      setSyncStatus('syncing');
-      lastCloudUpdatedAtRef.current = nowIso;
+      lastCloudUpdatedAtRef.current = stampedData.updatedAt;
       try {
         const { error } = await supabase.from(SYNC_TABLE).upsert({
           id: SYNC_ROW_ID,
           data: stampedData,
-          updated_at: nowIso,
+          updated_at: stampedData.updatedAt,
         });
         if (error) {
-          if (error.status === 401 || String(error.message || '').toLowerCase().includes('unauthorized')) {
-            cloudBlockedRef.current = true;
-            setSyncStatus('synced');
-          } else {
-            setSyncStatus('offline');
-          }
+          const errText = `${error.status || ''} ${error.code || ''} ${error.message || ''}`.trim();
+          cloudBlockedRef.current = true;
+          setCloudAuthError(`No se pudo subir a Supabase (${errText}).`);
+          setSyncStatus('offline');
         } else {
+          cloudBlockedRef.current = false;
+          setCloudAuthError('');
           setSyncStatus('synced');
         }
       } catch {
         setSyncStatus('offline');
       }
-    }, 350);
+    }, 100);
 
     return () => clearTimeout(pushTimer);
   }, [data, sessionUser]);
@@ -3104,6 +3128,24 @@ export default function App() {
         className={slideDir === 'right' ? 'slide-from-right' : 'slide-from-left'}
         style={{ maxWidth: '480px', margin: '0 auto', padding: '16px' }}
       >
+        {cloudAuthError && activeTab !== 'config' && (
+          <div
+            onClick={() => navigateTab('config')}
+            style={{
+              backgroundColor: theme.dangerBg,
+              border: `1.5px solid ${theme.danger}`,
+              color: theme.danger,
+              borderRadius: '14px',
+              padding: '10px 12px',
+              fontSize: '11.5px',
+              fontWeight: 800,
+              marginBottom: '12px',
+              cursor: 'pointer',
+            }}
+          >
+            Sin sincronización en la nube • Toca aquí para conectar Supabase
+          </div>
+        )}
         {/* ================= PANTALLA INICIO ================= */}
         {activeTab === 'inicio' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
