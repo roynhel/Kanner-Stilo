@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.30';
+const APP_VERSION = 'v1.0.32';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -720,19 +720,59 @@ export default function App() {
 
   const cloudBlockedRef = useRef(false);
 
-  // Sincronización instantánea entre pestañas / cambios de sesión vía localStorage + BroadcastChannel
+  // Sincronización instantánea entre pestañas / cambios de sesión vía localStorage + BroadcastChannel (fusionando sin perder cortes)
   useEffect(() => {
+    const mergeIncomingSnapshot = (incomingRaw) => {
+      const incoming = normalizeStoredData(incomingRaw);
+      const nextStamp = incoming.updatedAt || new Date().toISOString();
+      if (nextStamp === lastCloudUpdatedAtRef.current) return;
+      lastCloudUpdatedAtRef.current = nextStamp;
+
+      setData((prevLocal) => {
+        const svcMap = new Map();
+        (prevLocal.services || []).forEach((s) => {
+          if (s && s.id) svcMap.set(s.id, s);
+        });
+        (incoming.services || []).forEach((s) => {
+          if (s && s.id) svcMap.set(s.id, s);
+        });
+
+        const expMap = new Map();
+        (prevLocal.expenses || []).forEach((e) => {
+          if (e && e.id) expMap.set(e.id, e);
+        });
+        (incoming.expenses || []).forEach((e) => {
+          if (e && e.id) expMap.set(e.id, e);
+        });
+
+        const merged = normalizeStoredData({
+          ...incoming,
+          services: Array.from(svcMap.values()).sort(
+            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          ),
+          expenses: Array.from(expMap.values()).sort(
+            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          ),
+          nextTicketNumber: Math.max(
+            Number(incoming.nextTicketNumber) || 101,
+            Number(prevLocal.nextTicketNumber) || 101
+          ),
+          updatedAt: nextStamp,
+        });
+
+        if (getStateFingerprint(merged) !== getStateFingerprint(prevLocal)) {
+          skipNextCloudPushRef.current = true;
+          return merged;
+        }
+        return prevLocal;
+      });
+    };
+
     const syncFromStorage = () => {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
-        const parsed = normalizeStoredData(JSON.parse(raw));
-        const nextStamp = parsed.updatedAt || '';
-        if (nextStamp && nextStamp !== lastCloudUpdatedAtRef.current) {
-          skipNextCloudPushRef.current = true;
-          lastCloudUpdatedAtRef.current = nextStamp;
-          setData(parsed);
-        }
+        mergeIncomingSnapshot(JSON.parse(raw));
       } catch {
         // Ignorar
       }
@@ -751,10 +791,7 @@ export default function App() {
         bc = new BroadcastChannel('kanner_stilo_sync_channel');
         bc.onmessage = (ev) => {
           if (ev?.data?.type === 'DATA_UPDATED' && ev?.data?.payload) {
-            const norm = normalizeStoredData(ev.data.payload);
-            skipNextCloudPushRef.current = true;
-            lastCloudUpdatedAtRef.current = norm.updatedAt || new Date().toISOString();
-            setData(norm);
+            mergeIncomingSnapshot(ev.data.payload);
           }
         };
       }
@@ -900,10 +937,8 @@ export default function App() {
   }, [applyRemoteRowIfNewer, sessionUser]);
 
   useEffect(() => {
-    const nowIso = new Date().toISOString();
-    const stampedData = skipNextCloudPushRef.current
-      ? { ...data, updatedAt: data.updatedAt || nowIso }
-      : { ...data, updatedAt: nowIso };
+    const nowIso = data.updatedAt || new Date().toISOString();
+    const stampedData = { ...data, updatedAt: nowIso };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stampedData));
       if (typeof BroadcastChannel !== 'undefined') {
@@ -1705,6 +1740,7 @@ export default function App() {
               }
             : s
         ),
+        updatedAt: new Date().toISOString(),
       }));
       triggerActionAnim('edit', 'Corte actualizado', cleanService, formatMoney(amount));
     } else {
@@ -1729,6 +1765,7 @@ export default function App() {
         ...prev,
         nextTicketNumber: ticket + 1,
         services: [newSvc, ...prev.services],
+        updatedAt: new Date().toISOString(),
       }));
       triggerActionAnim('cut', `Corte #${ticket} registrado`, cleanService, `+${formatMoney(amount)}`);
     }
@@ -1741,6 +1778,7 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       services: prev.services.filter((s) => s.id !== serviceToDelete.id),
+      updatedAt: new Date().toISOString(),
     }));
     if (selectedServiceDetail?.id === serviceToDelete.id) setSelectedServiceDetail(null);
     const deletedSvc = serviceToDelete;
@@ -1784,6 +1822,7 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       expenses: [newExp, ...prev.expenses],
+      updatedAt: new Date().toISOString(),
     }));
     setExpAmount('');
     setExpDesc('');
@@ -1796,6 +1835,7 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       expenses: prev.expenses.filter((e) => e.id !== expenseToDelete.id),
+      updatedAt: new Date().toISOString(),
     }));
     const deletedExp = expenseToDelete;
     setExpenseToDelete(null);
