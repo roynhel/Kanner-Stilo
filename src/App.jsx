@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.39';
+const APP_VERSION = 'v1.1.1';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -378,28 +378,54 @@ const normalizeStoredData = (parsed) => {
   };
 };
 
-const SilverEmblem = ({ size = 38, radius = '11px', theme }) => (
-  <div
-    style={{
-      width: `${size}px`,
-      height: `${size}px`,
-      borderRadius: radius,
-      background: theme.silverBadgeBg,
-      border: `1px solid ${theme.silverBorder}`,
-      color: theme.silverBadgeText,
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontWeight: 900,
-      fontSize: `${Math.round(size * 0.36)}px`,
-      letterSpacing: '-0.5px',
-      flexShrink: 0,
-      boxShadow: theme.cardShadow,
-    }}
-  >
-    KS
-  </div>
-);
+const LOGO_SRC = '/logo%20kanner%20stilo.png';
+
+const SilverEmblem = ({ size = 38, radius = '11px', theme }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (imgFailed) {
+    return (
+      <div
+        style={{
+          width: `${size}px`,
+          height: `${size}px`,
+          borderRadius: radius,
+          background: theme.silverBadgeBg,
+          border: `1px solid ${theme.silverBorder}`,
+          color: theme.silverBadgeText,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontWeight: 900,
+          fontSize: `${Math.round(size * 0.36)}px`,
+          letterSpacing: '-0.5px',
+          flexShrink: 0,
+          boxShadow: theme.cardShadow,
+        }}
+      >
+        KS
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={LOGO_SRC}
+      alt="Logo Kanner Stilo"
+      onError={() => setImgFailed(true)}
+      style={{
+        width: `${size}px`,
+        height: `${size}px`,
+        borderRadius: radius,
+        objectFit: 'cover',
+        border: `1px solid ${theme.silverBorder}`,
+        flexShrink: 0,
+        boxShadow: theme.cardShadow,
+        backgroundColor: theme.cardSolid,
+      }}
+    />
+  );
+};
 
 const CollapsibleSection = ({ title, subtitle, isOpen, onToggle, theme, children }) => (
   <section
@@ -597,6 +623,26 @@ export default function App() {
 
   useEffect(() => {
     try {
+      document.title = `${data.shopName || 'Kanner Stilo'} • ${APP_VERSION}`;
+      const iconHref = '/logo%20kanner%20stilo.png';
+
+      let iconLink = document.querySelector('link[rel="icon"]');
+      if (!iconLink) {
+        iconLink = document.createElement('link');
+        iconLink.setAttribute('rel', 'icon');
+        document.head.appendChild(iconLink);
+      }
+      iconLink.setAttribute('type', 'image/png');
+      iconLink.setAttribute('href', iconHref);
+
+      let appleLink = document.querySelector('link[rel="apple-touch-icon"]');
+      if (!appleLink) {
+        appleLink = document.createElement('link');
+        appleLink.setAttribute('rel', 'apple-touch-icon');
+        document.head.appendChild(appleLink);
+      }
+      appleLink.setAttribute('href', iconHref);
+
       let meta = document.querySelector('meta[name="viewport"]');
       if (!meta) {
         meta = document.createElement('meta');
@@ -1190,6 +1236,8 @@ export default function App() {
   // Filtros en Todos los cortes
   const [movSearch, setMovSearch] = useState('');
   const [movBarberFilter, setMovBarberFilter] = useState('todos');
+  const [movClientFilter, setMovClientFilter] = useState('todos');
+  const [movPaymentFilter, setMovPaymentFilter] = useState('todos');
   const [movDateFilter, setMovDateFilter] = useState('todos');
 
   // Modal Registrar / Editar Corte
@@ -1213,6 +1261,7 @@ export default function App() {
   const [expDesc, setExpDesc] = useState('');
   const [expError, setExpError] = useState('');
   const [expenseToDelete, setExpenseToDelete] = useState(null);
+  const [selectedExpenseDetail, setSelectedExpenseDetail] = useState(null);
 
   // Estadísticas y Gráfico Ingresos vs Gastos
   const [statsPeriod, setStatsPeriod] = useState('semana');
@@ -1228,6 +1277,7 @@ export default function App() {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   });
   const [openStatsBlocks, setOpenStatsBlocks] = useState({
+    cierreCaja: false,
     repartoWeekly: false,
     barberosDetalle: false,
   });
@@ -2687,6 +2737,18 @@ export default function App() {
           return false;
         }
       }
+      if (movClientFilter !== 'todos') {
+        const cName = String(s.clientName || '').trim();
+        if (movClientFilter === 'sin_cliente') {
+          if (cName !== '') return false;
+        } else if (cName.toLowerCase() !== movClientFilter.toLowerCase()) {
+          return false;
+        }
+      }
+      if (movPaymentFilter !== 'todos') {
+        const pmVal = String(s.paymentMethod || 'Efectivo').trim().toLowerCase();
+        if (pmVal !== movPaymentFilter.toLowerCase()) return false;
+      }
       if (movDateFilter !== 'todos') {
         const t = new Date(s.createdAt || 0).getTime();
         if (Number.isNaN(t)) return false;
@@ -2697,11 +2759,11 @@ export default function App() {
         if (movDateFilter === '30d' && t < thirtyDaysAgo) return false;
       }
       if (!q) return true;
-      return `${s.serviceName || ''} ${s.barberName || ''} ${s.clientName || ''} #${s.ticketNumber || ''}`
+      return `${s.serviceName || ''} ${s.barberName || ''} ${s.clientName || ''} ${s.paymentMethod || ''} #${s.ticketNumber || ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [visibleServices, movSearch, movBarberFilter, movDateFilter, isOwner, currentDayKey]);
+  }, [visibleServices, movSearch, movBarberFilter, movClientFilter, movPaymentFilter, movDateFilter, isOwner, currentDayKey]);
 
   const sortedAllExpenses = useMemo(
     () =>
@@ -3926,7 +3988,7 @@ export default function App() {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: isOwner ? '1fr 1fr' : '1fr',
+                  gridTemplateColumns: '1fr 1fr',
                   gap: '6px',
                 }}
               >
@@ -3947,6 +4009,39 @@ export default function App() {
                     ))}
                   </select>
                 )}
+
+                <select
+                  value={movClientFilter}
+                  onChange={(e) => {
+                    setMovClientFilter(e.target.value);
+                    setAdminMovLimit(12);
+                  }}
+                  style={baseInputStyle}
+                >
+                  <option value="todos">Todos los clientes</option>
+                  <option value="sin_cliente">Sin cliente anotado</option>
+                  {allRegisteredClients.map((cl) => (
+                    <option key={cl} value={cl}>
+                      {cl}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={movPaymentFilter}
+                  onChange={(e) => {
+                    setMovPaymentFilter(e.target.value);
+                    setAdminMovLimit(12);
+                  }}
+                  style={baseInputStyle}
+                >
+                  <option value="todos">Todos los pagos</option>
+                  {(data.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado']).map((pm) => (
+                    <option key={pm} value={pm}>
+                      {pm}
+                    </option>
+                  ))}
+                </select>
 
                 <select
                   value={movDateFilter}
@@ -4942,7 +5037,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Cierre de caja diario (Administrador) */}
+            {/* Cierre de caja diario (Administrador — minimizable) */}
             {isOwner && (() => {
               let hoyEfec = 0;
               let hoyTransf = 0;
@@ -4963,25 +5058,15 @@ export default function App() {
               const efectivoEnCaja = hoyEfec - hoyGastos;
 
               return (
-                <section
-                  className="card-spring-in"
-                  style={{
-                    background: theme.card,
-                    border: `1.5px solid ${theme.borderStrong}`,
-                    borderRadius: '18px',
-                    padding: '14px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px',
-                    boxShadow: theme.cardShadow,
-                  }}
+                <CollapsibleSection
+                  title="Cierre de caja hoy"
+                  subtitle={`Caja física: ${renderMoney(efectivoEnCaja)} • Toca para abrir`}
+                  isOpen={openStatsBlocks.cierreCaja}
+                  onToggle={() =>
+                    setOpenStatsBlocks((prev) => ({ ...prev, cierreCaja: !prev.cierreCaja }))
+                  }
+                  theme={theme}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: '13.5px', fontWeight: 900 }}>Cierre de caja hoy</span>
-                    <span style={{ fontSize: '11px', fontWeight: 800, color: theme.success }}>
-                      Caja: {renderMoney(efectivoEnCaja)}
-                    </span>
-                  </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px' }}>
                     <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
                       <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Efectivo</div>
@@ -5008,7 +5093,7 @@ export default function App() {
                       </div>
                     </div>
                   </div>
-                </section>
+                </CollapsibleSection>
               );
             })()}
 
@@ -5578,7 +5663,7 @@ export default function App() {
                     {sortedAllExpenses.slice(0, 5).map((exp) => (
                       <div
                         key={exp.id}
-                        onClick={() => openEditExpenseModal(exp)}
+                        onClick={() => setSelectedExpenseDetail(exp)}
                         style={{
                           display: 'flex',
                           justifyContent: 'space-between',
@@ -5596,7 +5681,7 @@ export default function App() {
                             {exp.type} {exp.description ? `• ${exp.description}` : ''}
                           </div>
                           <div style={{ fontSize: '11px', color: theme.textMuted }}>
-                            {formatDateTimeLabel(exp.createdAt)}
+                            {formatDateTimeLabel(exp.createdAt)} • Toca para ver detalle
                           </div>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -5605,7 +5690,10 @@ export default function App() {
                           </strong>
                           <button
                             type="button"
-                            onClick={() => setExpenseToDelete(exp)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpenseToDelete(exp);
+                            }}
                             style={{
                               background: 'none',
                               border: 'none',
@@ -5778,6 +5866,7 @@ export default function App() {
                       )}
 
                       <div
+                        onClick={() => setSelectedExpenseDetail(exp)}
                         className="card-spring-in"
                         style={{
                           animationDelay: `${Math.min(idx, 6) * 0.035}s`,
@@ -5790,6 +5879,7 @@ export default function App() {
                           alignItems: 'center',
                           gap: '10px',
                           boxShadow: theme.cardShadow,
+                          cursor: 'pointer',
                         }}
                       >
                         <div>
@@ -5802,7 +5892,7 @@ export default function App() {
                             </div>
                           )}
                           <div style={{ fontSize: '11px', color: theme.textMuted, marginTop: '2px' }}>
-                            {formatDateTimeLabel(exp.createdAt)}
+                            {formatDateTimeLabel(exp.createdAt)} • Toca para ver detalle
                           </div>
                         </div>
 
@@ -5812,7 +5902,10 @@ export default function App() {
                           </strong>
                           <button
                             type="button"
-                            onClick={() => setExpenseToDelete(exp)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpenseToDelete(exp);
+                            }}
                             style={{
                               padding: '6px 9px',
                               borderRadius: '8px',
@@ -7049,6 +7142,146 @@ export default function App() {
         )}
       </main>
 
+      {/* ================= MODAL DETALLE AL TOCAR UN GASTO ================= */}
+      {selectedExpenseDetail && isOwner && (
+        <div
+          className="backdrop-fade-in"
+          onClick={() => setSelectedExpenseDetail(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 74,
+            backgroundColor: 'rgba(0, 0, 0, 0.78)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '18px',
+          }}
+        >
+          <div
+            className="modal-pop-in"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '375px',
+              backgroundColor: theme.cardSolid,
+              border: `1.5px solid ${theme.borderStrong}`,
+              borderRadius: '22px',
+              padding: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+              boxShadow: theme.heroShadow,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: '11px', fontWeight: 800, color: theme.danger, letterSpacing: '0.6px' }}>
+                  DETALLE DEL GASTO
+                </div>
+                <div style={{ fontSize: '17px', fontWeight: 900, marginTop: '2px' }}>
+                  {selectedExpenseDetail.type}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedExpenseDetail(null)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: theme.textSecondary,
+                  fontSize: '18px',
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div
+              style={{
+                backgroundColor: theme.cardSubtle,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '14px',
+                padding: '12px 14px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '7px',
+                fontSize: '13px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: theme.textSecondary }}>Valor del gasto:</span>
+                <strong style={{ fontSize: '15px', fontWeight: 900, color: theme.danger }}>
+                  -{renderMoney(selectedExpenseDetail.amount)}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
+                <span style={{ color: theme.textSecondary }}>Detalle / nota:</span>
+                <strong style={{ textAlign: 'right' }}>
+                  {selectedExpenseDetail.description || 'Sin nota adicional'}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: theme.textSecondary }}>Fecha y hora:</span>
+                <strong>{formatDateTimeLabel(selectedExpenseDetail.createdAt)}</strong>
+              </div>
+              {selectedExpenseDetail.createdBy && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: theme.textSecondary }}>Registrado por:</span>
+                  <strong>{selectedExpenseDetail.createdBy}</strong>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '2px' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = selectedExpenseDetail;
+                  setSelectedExpenseDetail(null);
+                  openEditExpenseModal(target);
+                }}
+                style={{
+                  padding: '11px',
+                  borderRadius: '12px',
+                  border: `1.5px solid ${theme.borderStrong}`,
+                  background: theme.silverSoft,
+                  color: theme.textPrimary,
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                Editar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = selectedExpenseDetail;
+                  setSelectedExpenseDetail(null);
+                  setExpenseToDelete(target);
+                }}
+                style={{
+                  padding: '11px',
+                  borderRadius: '12px',
+                  border: `1px solid ${theme.danger}`,
+                  backgroundColor: theme.dangerBg,
+                  color: theme.danger,
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                Borrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ================= MODAL DETALLE AL TOCAR UN CORTE ================= */}
       {selectedServiceDetail && (
         <div
@@ -7239,9 +7472,32 @@ export default function App() {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '17px', fontWeight: 900 }}>
-                {editingServiceId ? 'Editar corte' : 'Registrar corte'}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '17px', fontWeight: 900 }}>
+                  {editingServiceId ? 'Editar corte' : 'Registrar corte'}
+                </span>
+                {isOwner && !editingServiceId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowServiceModal(false);
+                      openNewExpenseModal();
+                    }}
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: '999px',
+                      border: `1px solid ${theme.danger}`,
+                      backgroundColor: theme.dangerBg,
+                      color: theme.danger,
+                      fontSize: '10.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    + Registrar gasto
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowServiceModal(false)}
