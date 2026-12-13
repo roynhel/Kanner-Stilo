@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.1.1';
+const APP_VERSION = 'v1.1.2';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -530,7 +530,7 @@ const formatCompactBarMoney = (value, hideAmounts) => {
   return formatMoney(num);
 };
 
-function useMemo_month_idx(ymStr, fallbackIdx) {
+function getMonthIndexFromYM(ymStr, fallbackIdx) {
   if (!ymStr || typeof ymStr !== 'string') return fallbackIdx;
   const parts = ymStr.split('-');
   const m = Number(parts[1]);
@@ -542,7 +542,14 @@ export default function App() {
   const [sessionUser, setSessionUser] = useState(() => {
     try {
       const raw = localStorage.getItem(SESSION_USER_KEY);
-      return raw ? JSON.parse(raw) : null;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const lastAct = parsed?.lastActivityAt ? new Date(parsed.lastActivityAt).getTime() : 0;
+      if (!lastAct || Number.isNaN(lastAct) || Date.now() - lastAct >= 12 * 60 * 60 * 1000) {
+        localStorage.removeItem(SESSION_USER_KEY);
+        return null;
+      }
+      return parsed;
     } catch {
       return null;
     }
@@ -1188,6 +1195,8 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [hideAmounts, setHideAmounts] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
+  const [userToDelete, setUserToDelete] = useState(null);
+  const [presetPriceDrafts, setPresetPriceDrafts] = useState({});
   const [actionAnim, setActionAnim] = useState(null);
   const [homeSearchOpen, setHomeSearchOpen] = useState(false);
   const [homeSearchQuery, setHomeSearchQuery] = useState('');
@@ -1345,6 +1354,80 @@ export default function App() {
 
   const toggleCfg = (k) => setOpenCfg((prev) => ({ ...prev, [k]: !prev[k] }));
 
+  // Reiniciar contador de 12 horas ante cualquier interacción del usuario y cerrar sesión si pasan 12h sin uso
+  useEffect(() => {
+    if (!sessionUser) return;
+    const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+
+    const getStoredSession = () => {
+      try {
+        const raw = localStorage.getItem(SESSION_USER_KEY);
+        return raw ? JSON.parse(raw) : sessionUser;
+      } catch {
+        return sessionUser;
+      }
+    };
+
+    const expireSessionIfIdle = () => {
+      const cur = getStoredSession();
+      const lastTs = cur?.lastActivityAt ? new Date(cur.lastActivityAt).getTime() : 0;
+      if (!lastTs || Number.isNaN(lastTs) || Date.now() - lastTs >= TWELVE_HOURS_MS) {
+        const activeU = sanitizeUsernameInput(cur?.username || sessionUser?.username);
+        if (activeU) {
+          setData((prev) => {
+            const nextMap = { ...(prev.activeSessionsByUser || {}) };
+            delete nextMap[activeU];
+            return {
+              ...prev,
+              activeSessionsByUser: nextMap,
+              updatedAt: new Date().toISOString(),
+            };
+          });
+        }
+        try {
+          localStorage.removeItem(SESSION_USER_KEY);
+        } catch {
+          // Ignorar
+        }
+        setSessionUser(null);
+        setToastMsg('Sesión cerrada por 12 horas sin actividad');
+        setTimeout(() => setToastMsg(''), 2400);
+        return true;
+      }
+      return false;
+    };
+
+    if (expireSessionIfIdle()) return;
+
+    let lastTouchWrite = 0;
+    const touchActivity = () => {
+      if (expireSessionIfIdle()) return;
+      const nowMs = Date.now();
+      if (nowMs - lastTouchWrite < 15000) return;
+      lastTouchWrite = nowMs;
+      const cur = getStoredSession();
+      if (cur && typeof cur === 'object') {
+        try {
+          localStorage.setItem(
+            SESSION_USER_KEY,
+            JSON.stringify({ ...cur, lastActivityAt: new Date(nowMs).toISOString() })
+          );
+        } catch {
+          // Ignorar
+        }
+      }
+    };
+
+    const events = ['pointerdown', 'keydown', 'touchstart', 'scroll', 'click'];
+    events.forEach((ev) => window.addEventListener(ev, touchActivity, { passive: true }));
+    const checkTimer = setInterval(expireSessionIfIdle, 30000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, touchActivity));
+      clearInterval(checkTimer);
+    };
+  }, [sessionUser]);
+
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(''), 1800);
@@ -1480,6 +1563,7 @@ export default function App() {
           existingLock.deviceId &&
           existingLock.deviceId !== deviceIdRef.current &&
           Number.isFinite(lockAgeMs) &&
+          lockAgeMs >= 0 &&
           lockAgeMs < 12 * 60 * 60 * 1000;
 
         if (isLockedOnAnotherDevice) {
@@ -1513,12 +1597,14 @@ export default function App() {
         // Ignorar
       }
 
+      const nowIsoAct = new Date().toISOString();
       const sessionObj = {
         id: matched.id,
         username: matched.username,
         displayName: matched.displayName || matched.username,
         role: resolvedRole,
-        loggedAt: new Date().toISOString(),
+        loggedAt: nowIsoAct,
+        lastActivityAt: nowIsoAct,
       };
 
       try {
@@ -1547,24 +1633,38 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     const activeU = sanitizeUsernameInput(sessionUser?.username);
     setDrawerOpen(false);
-    if (activeU) {
-      setData((prev) => {
-        const nextMap = { ...(prev.activeSessionsByUser || {}) };
-        delete nextMap[activeU];
-        return {
-          ...prev,
-          activeSessionsByUser: nextMap,
-          updatedAt: new Date().toISOString(),
-        };
-      });
-    }
+    const nextStamp = new Date().toISOString();
+    const updatedData = {
+      ...dataRef.current,
+      activeSessionsByUser: (() => {
+        const nextMap = { ...(dataRef.current.activeSessionsByUser || {}) };
+        if (activeU) delete nextMap[activeU];
+        return nextMap;
+      })(),
+      updatedAt: nextStamp,
+    };
+    lastCloudUpdatedAtRef.current = nextStamp;
+    skipNextCloudPushRef.current = true;
+    setData(updatedData);
     try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedData));
       localStorage.removeItem(SESSION_USER_KEY);
     } catch {
       // Ignorar
+    }
+    if (activeU && !cloudBlockedRef.current) {
+      try {
+        await supabase.from(SYNC_TABLE).upsert({
+          id: SYNC_ROW_ID,
+          data: updatedData,
+          updated_at: nextStamp,
+        });
+      } catch {
+        // Ignorar
+      }
     }
     setSessionUser(null);
     showToast('Sesión cerrada');
@@ -1746,21 +1846,39 @@ export default function App() {
     }));
   };
 
-  const handleDeleteUser = (userId) => {
+  const handleRequestDeleteUser = (userId) => {
     if (!isOwner) return;
     const list = data.appUsers || [];
     const target = list.find((u) => u.id === userId);
     if (!target) return;
+
+    const currentU = sanitizeUsernameInput(sessionUser?.username);
+    const targetU = sanitizeUsernameInput(target.username);
+    if (currentU && targetU && currentU === targetU) {
+      showToast('No puedes eliminar tu propio usuario mientras estás conectado; cierra sesión primero.');
+      return;
+    }
+
     const activeAdmins = list.filter((u) => u.role === 'dueno' && u.active !== false);
     if (target.role === 'dueno' && activeAdmins.length <= 1) {
       showToast('No puedes eliminar el único Administrador');
       return;
     }
+
+    setUserToDelete(target);
+  };
+
+  const confirmDeleteUser = () => {
+    if (!isOwner || !userToDelete) return;
+    const targetId = userToDelete.id;
+    const targetLabel = `@${userToDelete.username}`;
+    setUserToDelete(null);
     setData((prev) => ({
       ...prev,
-      appUsers: (prev.appUsers || []).filter((u) => u.id !== userId),
+      appUsers: (prev.appUsers || []).filter((u) => u.id !== targetId),
+      updatedAt: new Date().toISOString(),
     }));
-    showToast('Usuario eliminado');
+    showToast(`Usuario ${targetLabel} eliminado`);
   };
 
   // --- Registro / Edición de Corte ---
@@ -2301,7 +2419,7 @@ export default function App() {
     });
 
     const effectiveChartMode = isOwner ? chartPeriod : 'semana';
-    const targetChartMonthIdx = useMemo_month_idx(selectedChartMonth, now.getMonth());
+    const targetChartMonthIdx = getMonthIndexFromYM(selectedChartMonth, now.getMonth());
     const inChartPeriod = (isoStr) => {
       if (effectiveChartMode === 'todo') return true;
       if (!isoStr) return false;
@@ -6374,7 +6492,7 @@ export default function App() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteUser(u.id)}
+                                  onClick={() => handleRequestDeleteUser(u.id)}
                                   style={{
                                     padding: '6px 10px',
                                     borderRadius: '8px',
@@ -7011,17 +7129,41 @@ export default function App() {
                             <input
                               type="text"
                               inputMode="numeric"
-                              value={Number(currentSpPrice).toLocaleString('es-CO')}
+                              value={
+                                presetPriceDrafts[sp] !== undefined
+                                  ? presetPriceDrafts[sp]
+                                  : currentSpPrice > 0
+                                  ? Number(currentSpPrice).toLocaleString('es-CO')
+                                  : '0'
+                              }
+                              onFocus={() => {
+                                setPresetPriceDrafts((prev) => ({
+                                  ...prev,
+                                  [sp]: currentSpPrice > 0 ? String(currentSpPrice) : '',
+                                }));
+                              }}
                               onChange={(e) => {
-                                const parsedVal = parseMoneyInput(e.target.value);
+                                const rawDigits = String(e.target.value || '').replace(/[^0-9]/g, '');
+                                setPresetPriceDrafts((prev) => ({
+                                  ...prev,
+                                  [sp]: rawDigits,
+                                }));
+                                const numVal = rawDigits ? Number(rawDigits) : 0;
                                 setData((prev) => ({
                                   ...prev,
                                   servicePresetPrices: {
                                     ...(prev.servicePresetPrices || {}),
-                                    [sp]: parsedVal,
+                                    [sp]: numVal,
                                   },
                                   updatedAt: new Date().toISOString(),
                                 }));
+                              }}
+                              onBlur={() => {
+                                setPresetPriceDrafts((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy[sp];
+                                  return copy;
+                                });
                               }}
                               style={{
                                 ...baseInputStyle,
@@ -8171,6 +8313,77 @@ export default function App() {
                 }}
               >
                 Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmar eliminar usuario */}
+      {userToDelete && isOwner && (
+        <div
+          className="backdrop-fade-in"
+          onClick={() => setUserToDelete(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 85,
+            backgroundColor: 'rgba(0, 0, 0, 0.8)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div
+            className="modal-pop-in"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '340px',
+              backgroundColor: theme.cardSolid,
+              border: `1px solid ${theme.danger}`,
+              borderRadius: '20px',
+              padding: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ fontSize: '15px', fontWeight: 800 }}>¿Seguro que quieres eliminar este usuario?</div>
+            <div style={{ fontSize: '12.5px', color: theme.textSecondary }}>
+              Se eliminará a <strong>{userToDelete.displayName || userToDelete.username}</strong> (@{userToDelete.username}).
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setUserToDelete(null)}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: `1px solid ${theme.border}`,
+                  backgroundColor: theme.cardSubtle,
+                  color: theme.textPrimary,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteUser}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: theme.danger,
+                  color: '#FFFFFF',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Sí, eliminar
               </button>
             </div>
           </div>
