@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.38';
+const APP_VERSION = 'v1.0.39';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -145,6 +145,7 @@ const DEFAULT_DATA = {
   },
   expenseTypes: INITIAL_EXPENSE_TYPES,
   paymentMethods: ['Efectivo', 'Transferencia', 'Fiado'],
+  savedClients: [],
   appUsers: INITIAL_APP_USERS,
   nextTicketNumber: 101,
   firstOpenedAt: null,
@@ -368,6 +369,7 @@ const normalizeStoredData = (parsed) => {
       Array.isArray(parsed?.paymentMethods) && parsed.paymentMethods.length > 0
         ? parsed.paymentMethods
         : ['Efectivo', 'Transferencia', 'Fiado'],
+    savedClients: Array.isArray(parsed?.savedClients) ? parsed.savedClients : [],
     appUsers: users,
     nextTicketNumber: Number(parsed?.nextTicketNumber) || 101,
     firstOpenedAt: parsed?.firstOpenedAt || new Date().toISOString(),
@@ -686,6 +688,7 @@ export default function App() {
       sp: d.servicePresets || [],
       spp: d.servicePresetPrices || {},
       pm: d.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado'],
+      cl: d.savedClients || [],
       h: d.heroTotalDays ?? 30,
       pd: d.weeklyPayDay ?? 1,
     });
@@ -1171,8 +1174,8 @@ export default function App() {
       }
       if (nextTab === activeTab) return;
       const order = isOwner
-        ? ['inicio', 'movimientos', 'fiados', 'estadisticas', 'cobro_semanal', 'gastos', 'todos_movimientos', 'config']
-        : ['inicio', 'movimientos', 'fiados', 'estadisticas', 'config'];
+        ? ['inicio', 'movimientos', 'fiados', 'clientes', 'estadisticas', 'cobro_semanal', 'gastos', 'todos_movimientos', 'config']
+        : ['inicio', 'movimientos', 'fiados', 'clientes', 'estadisticas', 'config'];
       const curIdx = order.indexOf(activeTab);
       const nextIdx = order.indexOf(nextTab);
       setSlideDir(nextIdx >= curIdx ? 'right' : 'left');
@@ -1251,9 +1254,14 @@ export default function App() {
   const [dragOverPresetIdx, setDragOverPresetIdx] = useState(null);
   const [dragPresetOffsetY, setDragPresetOffsetY] = useState(0);
   const dragPresetStartYRef = useRef(0);
+  const dragOverPresetIdxRef = useRef(null);
   const presetListRef = useRef(null);
   const [presetToDelete, setPresetToDelete] = useState(null);
   const [paymentMethodToDelete, setPaymentMethodToDelete] = useState(null);
+  const [showClientPickerDropdown, setShowClientPickerDropdown] = useState(false);
+  const [newClientInput, setNewClientInput] = useState('');
+  const [clientSearchQuery, setClientSearchQuery] = useState('');
+  const [clientToDelete, setClientToDelete] = useState(null);
   const [customAnonKey, setCustomAnonKey] = useState(() => {
     try {
       return localStorage.getItem('kanner_stilo_custom_anon_key_v1') || '';
@@ -1720,6 +1728,7 @@ export default function App() {
     setSvcPaymentMethod(firstPm);
     setSvcPriceInput(basePrice > 0 ? basePrice.toLocaleString('es-CO') : '');
     setSvcError('');
+    setShowClientPickerDropdown(false);
     setShowServiceModal(true);
   };
 
@@ -1820,12 +1829,19 @@ export default function App() {
         createdByUsername: sanitizeUsernameInput(sessionUser?.username),
       };
 
-      setData((prev) => ({
-        ...prev,
-        nextTicketNumber: ticket + 1,
-        services: [newSvc, ...prev.services],
-        updatedAt: new Date().toISOString(),
-      }));
+      setData((prev) => {
+        const existingClients = Array.isArray(prev.savedClients) ? prev.savedClients : [];
+        const hasClient =
+          cleanClient &&
+          existingClients.some((c) => c.trim().toLowerCase() === cleanClient.toLowerCase());
+        return {
+          ...prev,
+          nextTicketNumber: ticket + 1,
+          services: [newSvc, ...prev.services],
+          savedClients: cleanClient && !hasClient ? [...existingClients, cleanClient] : existingClients,
+          updatedAt: new Date().toISOString(),
+        };
+      });
       triggerActionAnim('cut', `Corte #${ticket} registrado`, cleanService, `+${formatMoney(amount)}`);
     }
 
@@ -1979,6 +1995,24 @@ export default function App() {
       ),
     [visibleServices, currentDayKey]
   );
+
+  // Lista única y ordenada alfabéticamente (A-Z) de clientes registrados
+  const allRegisteredClients = useMemo(() => {
+    const map = new Map();
+    (data.savedClients || []).forEach((rawName) => {
+      const clean = String(rawName || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) map.set(key, clean);
+    });
+    (data.services || []).forEach((s) => {
+      const clean = String(s.clientName || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) map.set(key, clean);
+    });
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [data.savedClients, data.services]);
 
   // --- Métricas ---
   const summaryMetrics = useMemo(() => {
@@ -3196,6 +3230,7 @@ export default function App() {
             {[
               { id: 'inicio', label: 'Inicio', ownerOnly: false },
               { id: 'fiados', label: 'Cortes fiados', ownerOnly: false },
+              { id: 'clientes', label: 'Clientes', ownerOnly: false },
               ...(isOwner
                 ? [
                     { id: 'movimientos', label: 'Todos los cortes (Últimos 30 días)', ownerOnly: true },
@@ -4254,6 +4289,190 @@ export default function App() {
             )}
           </div>
         )}
+
+        {/* ================= PANTALLA CLIENTES REGISTRADOS (ADMINISTRADOR Y BARBERO) ================= */}
+        {activeTab === 'clientes' && (() => {
+          const q = clientSearchQuery.trim().toLowerCase();
+          const filteredClients = q
+            ? allRegisteredClients.filter((c) => c.toLowerCase().includes(q))
+            : allRegisteredClients;
+
+          const handleAddNewClient = (e) => {
+            e.preventDefault();
+            const clean = newClientInput.trim();
+            if (!clean) return;
+            if (allRegisteredClients.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+              showToast(`El cliente "${clean}" ya está registrado`);
+              setNewClientInput('');
+              return;
+            }
+            setData((prev) => ({
+              ...prev,
+              savedClients: [...(prev.savedClients || []), clean],
+              updatedAt: new Date().toISOString(),
+            }));
+            setNewClientInput('');
+            showToast(`Cliente "${clean}" guardado`);
+          };
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <h2 style={{ fontSize: '19px', fontWeight: 900, margin: 0 }}>Clientes</h2>
+                  <p style={{ fontSize: '11.5px', color: theme.textSecondary, margin: '3px 0 0' }}>
+                    {allRegisteredClients.length} {allRegisteredClients.length === 1 ? 'cliente registrado' : 'clientes registrados'} (A-Z)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTab('inicio')}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: '10px',
+                    border: `1px solid ${theme.borderStrong}`,
+                    backgroundColor: theme.cardSolid,
+                    color: theme.textPrimary,
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ← Inicio
+                </button>
+              </div>
+
+              {/* Agregar nuevo cliente */}
+              <form
+                onSubmit={handleAddNewClient}
+                style={{
+                  background: theme.card,
+                  border: `1px solid ${theme.borderStrong}`,
+                  borderRadius: '16px',
+                  padding: '12px',
+                  display: 'flex',
+                  gap: '7px',
+                  boxShadow: theme.cardShadow,
+                }}
+              >
+                <input
+                  type="text"
+                  placeholder="Nombre del nuevo cliente..."
+                  value={newClientInput}
+                  onChange={(e) => setNewClientInput(e.target.value)}
+                  style={{ ...baseInputStyle, flex: 1 }}
+                />
+                <button
+                  type="submit"
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: '11px',
+                    border: `1px solid ${theme.silverBorder}`,
+                    background: theme.silverBadgeBg,
+                    color: theme.silverBadgeText,
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  + Agregar
+                </button>
+              </form>
+
+              {/* Buscar cliente */}
+              {allRegisteredClients.length > 0 && (
+                <input
+                  type="text"
+                  placeholder="Buscar cliente registrado..."
+                  value={clientSearchQuery}
+                  onChange={(e) => setClientSearchQuery(e.target.value)}
+                  style={baseInputStyle}
+                />
+              )}
+
+              {/* Lista alfabética de clientes */}
+              {filteredClients.length === 0 ? (
+                <div
+                  style={{
+                    background: theme.card,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: '16px',
+                    padding: '22px',
+                    textAlign: 'center',
+                    color: theme.textMuted,
+                    fontSize: '13px',
+                  }}
+                >
+                  {q ? `No hay clientes que coincidan con "${clientSearchQuery}".` : 'Aún no hay clientes registrados.'}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {filteredClients.map((cl) => {
+                    const clientCuts = (data.services || []).filter(
+                      (s) => String(s.clientName || '').trim().toLowerCase() === cl.toLowerCase()
+                    );
+                    const fiadoOwed = clientCuts
+                      .filter((s) => String(s.paymentMethod || '').trim().toLowerCase() === 'fiado')
+                      .reduce((acc, s) => acc + (Number(s.price) || 0), 0);
+
+                    return (
+                      <div
+                        key={cl}
+                        className="card-spring-in"
+                        style={{
+                          background: theme.card,
+                          border: `1px solid ${theme.border}`,
+                          borderRadius: '14px',
+                          padding: '11px 13px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '10px',
+                          boxShadow: theme.cardShadow,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: '14px', fontWeight: 800 }}>{cl}</div>
+                          <div style={{ fontSize: '11px', color: theme.textSecondary, marginTop: '2px' }}>
+                            {clientCuts.length} {clientCuts.length === 1 ? 'corte' : 'cortes'}
+                            {fiadoOwed > 0 && (
+                              <span style={{ color: theme.danger, fontWeight: 800 }}>
+                                {' '}• Debe fiado: {renderMoney(fiadoOwed)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setClientToDelete(cl)}
+                          title={`Eliminar a ${cl}`}
+                          style={{
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '8px',
+                            border: `1px solid ${theme.danger}`,
+                            backgroundColor: theme.dangerBg,
+                            color: theme.danger,
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* ================= PANTALLA CORTES FIADOS (ADMINISTRADOR Y BARBERO) ================= */}
         {activeTab === 'fiados' && (() => {
@@ -6546,15 +6765,28 @@ export default function App() {
 
                   <div
                     ref={presetListRef}
-                    style={{ display: 'flex', flexDirection: 'column', gap: '7px', position: 'relative' }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '7px',
+                      position: 'relative',
+                      overflow: 'hidden',
+                      padding: '2px 0',
+                    }}
                   >
                     {(data.servicePresets || []).map((sp, spIdx) => {
                       const currentSpPrice = getPresetPrice(sp, data.servicePresetPrices);
                       const isDraggingThis = draggingPresetIdx === spIdx;
-                      const isTargetSlot =
-                        draggingPresetIdx !== null &&
-                        dragOverPresetIdx === spIdx &&
-                        draggingPresetIdx !== spIdx;
+                      const rowStepPx = 53;
+
+                      let passiveShiftY = 0;
+                      if (draggingPresetIdx !== null && dragOverPresetIdx !== null && !isDraggingThis) {
+                        if (draggingPresetIdx < dragOverPresetIdx && spIdx > draggingPresetIdx && spIdx <= dragOverPresetIdx) {
+                          passiveShiftY = -rowStepPx;
+                        } else if (draggingPresetIdx > dragOverPresetIdx && spIdx >= dragOverPresetIdx && spIdx < draggingPresetIdx) {
+                          passiveShiftY = rowStepPx;
+                        }
+                      }
 
                       const commitReorder = (fromIdx, toIdx) => {
                         setData((prev) => {
@@ -6588,6 +6820,7 @@ export default function App() {
                           // Ignorar
                         }
                         dragPresetStartYRef.current = e.clientY;
+                        dragOverPresetIdxRef.current = spIdx;
                         setDraggingPresetIdx(spIdx);
                         setDragOverPresetIdx(spIdx);
                         setDragPresetOffsetY(0);
@@ -6596,24 +6829,18 @@ export default function App() {
                       const handleGripPointerMove = (e) => {
                         if (draggingPresetIdx !== spIdx) return;
                         e.preventDefault();
-                        const dy = e.clientY - dragPresetStartYRef.current;
-                        setDragPresetOffsetY(dy);
-                        if (presetListRef.current) {
-                          const children = Array.from(presetListRef.current.children);
-                          let closestIdx = spIdx;
-                          let minDist = Infinity;
-                          children.forEach((child, idx) => {
-                            const rect = child.getBoundingClientRect();
-                            const midY = rect.top + rect.height / 2;
-                            const dist = Math.abs(e.clientY - midY);
-                            if (dist < minDist) {
-                              minDist = dist;
-                              closestIdx = idx;
-                            }
-                          });
-                          if (closestIdx !== dragOverPresetIdx) {
-                            setDragOverPresetIdx(closestIdx);
-                          }
+                        const totalCount = (data.servicePresets || []).length;
+                        const minDy = -spIdx * rowStepPx;
+                        const maxDy = (totalCount - 1 - spIdx) * rowStepPx;
+                        const rawDy = e.clientY - dragPresetStartYRef.current;
+                        const clampedDy = Math.max(minDy, Math.min(maxDy, rawDy));
+                        setDragPresetOffsetY(clampedDy);
+
+                        const slotOffset = Math.round(clampedDy / rowStepPx);
+                        const nextTargetIdx = Math.max(0, Math.min(totalCount - 1, spIdx + slotOffset));
+                        if (nextTargetIdx !== dragOverPresetIdxRef.current) {
+                          dragOverPresetIdxRef.current = nextTargetIdx;
+                          setDragOverPresetIdx(nextTargetIdx);
                         }
                       };
 
@@ -6624,7 +6851,8 @@ export default function App() {
                         } catch {
                           // Ignorar
                         }
-                        const targetIdx = dragOverPresetIdx;
+                        const targetIdx = dragOverPresetIdxRef.current;
+                        dragOverPresetIdxRef.current = null;
                         setDraggingPresetIdx(null);
                         setDragOverPresetIdx(null);
                         setDragPresetOffsetY(0);
@@ -6644,14 +6872,12 @@ export default function App() {
                             backgroundColor: theme.cardSubtle,
                             border: isDraggingThis
                               ? `1.5px solid ${theme.silverText}`
-                              : isTargetSlot
-                              ? `1.5px dashed ${theme.silverText}`
                               : `1px solid ${theme.borderStrong}`,
                             borderRadius: '12px',
                             padding: '8px 10px',
                             transform: isDraggingThis
-                              ? `translateY(${dragPresetOffsetY}px) scale(1.03)`
-                              : 'translateY(0) scale(1)',
+                              ? `translateY(${dragPresetOffsetY}px) scale(1.02)`
+                              : `translateY(${passiveShiftY}px) scale(1)`,
                             zIndex: isDraggingThis ? 20 : 1,
                             boxShadow: isDraggingThis ? theme.heroShadow : 'none',
                             transition: isDraggingThis
@@ -7197,42 +7423,79 @@ export default function App() {
                       : `1px solid ${theme.border}`,
                 }}
               />
-              {(() => {
-                const knownClients = Array.from(
-                  new Set(
-                    (data.services || [])
-                      .map((s) => (s.clientName || '').trim())
-                      .filter(Boolean)
-                  )
-                ).sort((a, b) => a.localeCompare(b, 'es'));
-                if (knownClients.length === 0) return null;
-                return (
-                  <select
-                    value={knownClients.includes(svcClientName) ? svcClientName : ''}
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        setSvcClientName(e.target.value);
-                        if (svcError) setSvcError('');
-                      }
-                    }}
+              {allRegisteredClients.length > 0 && (
+                <div style={{ marginTop: '6px', position: 'relative' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowClientPickerDropdown((prev) => !prev)}
                     style={{
-                      ...baseInputStyle,
-                      marginTop: '6px',
-                      padding: '8px 10px',
-                      fontSize: '13px',
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      border: `1px solid ${theme.borderStrong}`,
+                      backgroundColor: theme.cardSubtle,
                       color: theme.textSecondary,
+                      fontSize: '11px',
                       fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
                     }}
                   >
-                    <option value="">Seleccionar nombre del cliente ({knownClients.length})...</option>
-                    {knownClients.map((cl) => (
-                      <option key={cl} value={cl}>
-                        {cl}
-                      </option>
-                    ))}
-                  </select>
-                );
-              })()}
+                    <span>Seleccionar cliente ({allRegisteredClients.length})</span>
+                    <span style={{ fontSize: '9px' }}>{showClientPickerDropdown ? '▲' : '▼'}</span>
+                  </button>
+
+                  {showClientPickerDropdown && (
+                    <div
+                      className="modal-pop-in"
+                      style={{
+                        marginTop: '6px',
+                        maxHeight: '148px',
+                        overflowY: 'auto',
+                        WebkitOverflowScrolling: 'touch',
+                        backgroundColor: theme.inputBg,
+                        border: `1px solid ${theme.borderStrong}`,
+                        borderRadius: '12px',
+                        padding: '4px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
+                        boxShadow: theme.cardShadow,
+                      }}
+                    >
+                      {allRegisteredClients.map((cl) => {
+                        const isChosen = svcClientName.trim().toLowerCase() === cl.toLowerCase();
+                        return (
+                          <button
+                            key={cl}
+                            type="button"
+                            onClick={() => {
+                              setSvcClientName(cl);
+                              setShowClientPickerDropdown(false);
+                              if (svcError) setSvcError('');
+                            }}
+                            style={{
+                              width: '100%',
+                              textAlign: 'left',
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              background: isChosen ? theme.silverBadgeBg : 'transparent',
+                              color: isChosen ? theme.silverBadgeText : theme.textPrimary,
+                              fontSize: '12.5px',
+                              fontWeight: isChosen ? 800 : 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {cl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <button
@@ -7641,6 +7904,94 @@ export default function App() {
               <button
                 type="button"
                 onClick={confirmDeleteExpense}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: theme.danger,
+                  color: '#FFFFFF',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmar eliminar cliente */}
+      {clientToDelete && (
+        <div
+          className="backdrop-fade-in"
+          onClick={() => setClientToDelete(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 85,
+            backgroundColor: 'rgba(0, 0, 0, 0.8)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div
+            className="modal-pop-in"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '340px',
+              backgroundColor: theme.cardSolid,
+              border: `1px solid ${theme.danger}`,
+              borderRadius: '20px',
+              padding: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ fontSize: '15px', fontWeight: 800 }}>¿Eliminar cliente?</div>
+            <div style={{ fontSize: '12.5px', color: theme.textSecondary }}>
+              Se quitará a <strong>{clientToDelete}</strong> de la lista de clientes registrados.
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setClientToDelete(null)}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: `1px solid ${theme.border}`,
+                  backgroundColor: theme.cardSubtle,
+                  color: theme.textPrimary,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = clientToDelete;
+                  setClientToDelete(null);
+                  setData((prev) => ({
+                    ...prev,
+                    savedClients: (prev.savedClients || []).filter(
+                      (c) => String(c || '').trim().toLowerCase() !== target.toLowerCase()
+                    ),
+                    services: (prev.services || []).map((s) =>
+                      String(s.clientName || '').trim().toLowerCase() === target.toLowerCase() &&
+                      String(s.paymentMethod || '').trim().toLowerCase() !== 'fiado'
+                        ? { ...s, clientName: '' }
+                        : s
+                    ),
+                    updatedAt: new Date().toISOString(),
+                  }));
+                  showToast(`Cliente "${target}" eliminado`);
+                }}
                 style={{
                   padding: '10px',
                   borderRadius: '10px',
