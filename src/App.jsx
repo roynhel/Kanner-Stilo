@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.35';
+const APP_VERSION = 'v1.0.36';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -100,8 +100,8 @@ const INITIAL_APP_USERS = [
 ];
 
 const INITIAL_SERVICE_PRESETS = [
-  'Corte + Barba',
   'Corte Normal',
+  'Corte + Barba',
   'Corte y Raya',
   'Cerquillo',
 ];
@@ -138,10 +138,10 @@ const DEFAULT_DATA = {
   expenses: [],
   servicePresets: INITIAL_SERVICE_PRESETS,
   servicePresetPrices: {
-    'Corte + Barba': 25000,
-    'Corte Normal': 20000,
-    'Corte y Raya': 22000,
-    'Cerquillo': 12000,
+    'Corte Normal': 0,
+    'Corte + Barba': 0,
+    'Corte y Raya': 0,
+    'Cerquillo': 0,
   },
   expenseTypes: INITIAL_EXPENSE_TYPES,
   paymentMethods: ['Efectivo', 'Transferencia', 'Fiado'],
@@ -196,12 +196,12 @@ const formatMoney = (value) => {
   }).format(num);
 };
 
-const getPresetPrice = (presetName, presetPricesMap, fallbackCutPrice) => {
+const getPresetPrice = (presetName, presetPricesMap) => {
   if (presetName && presetPricesMap && Object.prototype.hasOwnProperty.call(presetPricesMap, presetName)) {
     const val = Number(presetPricesMap[presetName]);
     if (Number.isFinite(val) && val > 0) return val;
   }
-  return Number(fallbackCutPrice) || 20000;
+  return 0;
 };
 
 const parseMoneyInput = (str) => {
@@ -355,10 +355,10 @@ const normalizeStoredData = (parsed) => {
       parsed?.servicePresetPrices && typeof parsed.servicePresetPrices === 'object'
         ? parsed.servicePresetPrices
         : {
-            'Corte + Barba': 25000,
-            'Corte Normal': 20000,
-            'Corte y Raya': 22000,
-            'Cerquillo': 12000,
+            'Corte Normal': 0,
+            'Corte + Barba': 0,
+            'Corte y Raya': 0,
+            'Cerquillo': 0,
           },
     expenseTypes:
       Array.isArray(parsed?.expenseTypes) && parsed.expenseTypes.length > 0
@@ -1701,15 +1701,15 @@ export default function App() {
     const defaultBarber = isOwner
       ? barberUsers[0]?.username || sessionUser?.username || 'barbero1'
       : sessionUser?.username || 'barbero1';
-    const basePreset = (data.servicePresets && data.servicePresets[0]) || 'Corte clásico';
-    const basePrice = Number(data.defaultCutPrice) || 20000;
+    const basePreset = (data.servicePresets && data.servicePresets[0]) || 'Corte Normal';
+    const basePrice = getPresetPrice(basePreset, data.servicePresetPrices);
     setEditingServiceId(null);
     setSvcBarberUsername(defaultBarber);
     const firstPm = (data.paymentMethods && data.paymentMethods[0]) || 'Efectivo';
     setSvcName(basePreset);
     setSvcClientName('');
     setSvcPaymentMethod(firstPm);
-    setSvcPriceInput(basePrice.toLocaleString('es-CO'));
+    setSvcPriceInput(basePrice > 0 ? basePrice.toLocaleString('es-CO') : '');
     setSvcError('');
     setShowServiceModal(true);
   };
@@ -1743,7 +1743,12 @@ export default function App() {
     }
 
     const parsedPrice = parseMoneyInput(svcPriceInput);
-    const amount = parsedPrice > 0 ? parsedPrice : Number(data.defaultCutPrice) || 20000;
+    const presetFallback = getPresetPrice(cleanService, data.servicePresetPrices);
+    const amount = parsedPrice > 0 ? parsedPrice : presetFallback;
+    if (!amount || amount <= 0) {
+      setSvcError('Escribe el valor del corte o configúralo en Cortes rápidos.');
+      return;
+    }
 
     const chosenBarberUser = isOwner
       ? sanitizeUsernameInput(svcBarberUsername) || sessionUser?.username || 'barbero1'
@@ -1936,6 +1941,8 @@ export default function App() {
     let todayTotal = 0;
     let weekOrWindowTotal = 0;
     let todayCount = 0;
+    let fiadoTotal = 0;
+    let fiadoCount = 0;
 
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -1946,8 +1953,12 @@ export default function App() {
     if (isOwner) {
       data.services.forEach((svc) => {
         const isFiado = String(svc.paymentMethod || '').trim().toLowerCase() === 'fiado';
-        if (isFiado) return;
         const val = Number(svc.price) || 0;
+        if (isFiado) {
+          fiadoTotal += val;
+          fiadoCount += 1;
+          return;
+        }
         const t = new Date(svc.createdAt || 0).getTime();
         if (svc.createdAt && getLocalDayKey(new Date(svc.createdAt)) === currentDayKey) {
           todayTotal += val;
@@ -1958,13 +1969,28 @@ export default function App() {
         }
       });
     } else {
+      const myUser = sanitizeUsernameInput(sessionUser?.username);
+      data.services.forEach((svc) => {
+        const belongsToMe =
+          sanitizeUsernameInput(svc.barberUsername) === myUser ||
+          sanitizeUsernameInput(svc.createdByUsername) === myUser;
+        if (!belongsToMe) return;
+        const isFiado = String(svc.paymentMethod || '').trim().toLowerCase() === 'fiado';
+        const val = Number(svc.price) || 0;
+        if (isFiado) {
+          fiadoTotal += val;
+          fiadoCount += 1;
+        }
+      });
+
       visibleServices.forEach((svc) => {
         const isFiado = String(svc.paymentMethod || '').trim().toLowerCase() === 'fiado';
-        if (isFiado) return;
         const val = Number(svc.price) || 0;
-        weekOrWindowTotal += val;
+        if (!isFiado) {
+          weekOrWindowTotal += val;
+        }
         if (svc.createdAt && getLocalDayKey(new Date(svc.createdAt)) === currentDayKey) {
-          todayTotal += val;
+          if (!isFiado) todayTotal += val;
           todayCount += 1;
         }
       });
@@ -1978,6 +2004,8 @@ export default function App() {
       allTotal: weekOrWindowTotal,
       todayCount,
       allCount: visibleServices.length,
+      fiadoTotal,
+      fiadoCount,
       myPct,
       myLast7Earned,
     };
@@ -3399,43 +3427,58 @@ export default function App() {
                       {renderMoney(summaryMetrics.allTotal)}
                     </div>
                   </div>
-                  <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
-                    <div style={{ fontSize: '11px', color: theme.heroMuted, fontWeight: 700 }}>Corte base</div>
-                    <div style={{ fontSize: '14px', fontWeight: 800, color: theme.heroSubValue }}>
-                      {renderMoney(data.defaultCutPrice)}
+                  <div
+                    onClick={() => navigateTab('fiados')}
+                    style={{
+                      textAlign: 'right',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-end',
+                      gap: '3px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ fontSize: '11px', color: summaryMetrics.fiadoCount > 0 ? '#FF6B77' : theme.heroMuted, fontWeight: 800 }}>
+                      Fiados ({summaryMetrics.fiadoCount})
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => navigateTab('fiados')}
+                    <div
+                      style={{
+                        fontSize: '15px',
+                        fontWeight: 900,
+                        color: summaryMetrics.fiadoCount > 0 ? '#FF6B77' : theme.heroSubValue,
+                      }}
+                    >
+                      {renderMoney(summaryMetrics.fiadoTotal)}
+                    </div>
+                    <span
                       style={{
                         background: theme.heroPillBg,
                         border: `1px solid ${theme.heroPillBorder}`,
                         color: theme.heroPillText,
                         fontSize: '10px',
                         fontWeight: 800,
-                        padding: '3px 8px',
+                        padding: '2px 8px',
                         borderRadius: '999px',
-                        cursor: 'pointer',
                       }}
                     >
-                      Cortes fiados →
-                    </button>
+                      Ver fiados →
+                    </span>
                   </div>
                 </div>
               ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
                   <div
                     style={{
                       background: theme.heroSubCard,
                       border: `1px solid ${theme.heroSubBorder}`,
                       borderRadius: '12px',
-                      padding: '9px 10px',
+                      padding: '8px 8px',
                     }}
                   >
-                    <div style={{ fontSize: '10px', color: theme.heroMuted, fontWeight: 700 }}>
-                      Cortes esta semana
+                    <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
+                      Cortes semana
                     </div>
-                    <div style={{ fontSize: '14px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                    <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
                       {summaryMetrics.allCount} {summaryMetrics.allCount === 1 ? 'corte' : 'cortes'}
                     </div>
                   </div>
@@ -3444,16 +3487,48 @@ export default function App() {
                       background: theme.heroSubCard,
                       border: `1px solid ${theme.heroSubBorder}`,
                       borderRadius: '12px',
-                      padding: '9px 10px',
+                      padding: '8px 8px',
                     }}
                   >
-                    <div style={{ fontSize: '10px', color: theme.heroMuted, fontWeight: 700 }}>
-                      Tu {summaryMetrics.myPct}% (7 días)
+                    <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
+                      Tu {summaryMetrics.myPct}% (7d)
                     </div>
-                    <div style={{ fontSize: '14px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                    <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
                       {renderMoney(summaryMetrics.myLast7Earned)}
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('fiados')}
+                    style={{
+                      background: summaryMetrics.fiadoCount > 0 ? 'rgba(255, 90, 103, 0.24)' : theme.heroSubCard,
+                      border: summaryMetrics.fiadoCount > 0 ? '1.5px solid #FF5A67' : `1px solid ${theme.heroSubBorder}`,
+                      borderRadius: '12px',
+                      padding: '8px 8px',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: '9.5px',
+                        color: summaryMetrics.fiadoCount > 0 ? '#FF8A94' : theme.heroMuted,
+                        fontWeight: 800,
+                      }}
+                    >
+                      Fiados ({summaryMetrics.fiadoCount})
+                    </div>
+                    <div
+                      style={{
+                        fontSize: '13.5px',
+                        fontWeight: 900,
+                        color: summaryMetrics.fiadoCount > 0 ? '#FF5A67' : theme.heroSubValue,
+                        marginTop: '2px',
+                      }}
+                    >
+                      {renderMoney(summaryMetrics.fiadoTotal)}
+                    </div>
+                  </button>
                 </div>
               )}
             </section>
@@ -4360,9 +4435,34 @@ export default function App() {
                         {svc.barberName || svc.barberUsername} • {formatDateTimeLabel(svc.createdAt)}
                       </div>
                     </div>
-                    <strong style={{ fontSize: '15px', fontWeight: 900, color: theme.danger }}>
-                      {renderMoney(svc.price)}
-                    </strong>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <strong style={{ fontSize: '15px', fontWeight: 900, color: theme.danger }}>
+                        {renderMoney(svc.price)}
+                      </strong>
+                      {canModifyRecord(svc) && (
+                        <button
+                          type="button"
+                          onClick={() => setServiceToDelete(svc)}
+                          title="Eliminar corte fiado"
+                          style={{
+                            width: '26px',
+                            height: '26px',
+                            borderRadius: '8px',
+                            border: `1px solid ${theme.danger}`,
+                            backgroundColor: theme.dangerBg,
+                            color: theme.danger,
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {canModifyRecord(svc) && (
@@ -6184,48 +6284,6 @@ export default function App() {
                 </CollapsibleSection>
 
                 <CollapsibleSection
-                  title="Precio predeterminado del corte"
-                  subtitle={`Actual: ${formatMoney(data.defaultCutPrice)}`}
-                  isOpen={openCfg.precioCorte}
-                  onToggle={() => toggleCfg('precioCorte')}
-                  theme={theme}
-                >
-                  <div style={{ display: 'flex', gap: '7px' }}>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={defaultCutInput}
-                      onChange={(e) => setDefaultCutInput(formatMoneyInput(e.target.value))}
-                      style={{ ...baseInputStyle, flex: 1, fontWeight: 800 }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const val = parseMoneyInput(defaultCutInput);
-                        if (val <= 0) {
-                          showToast('Ingresa un precio mayor a 0');
-                          return;
-                        }
-                        setData((prev) => ({ ...prev, defaultCutPrice: val }));
-                        showToast(`Precio base actualizado a ${formatMoney(val)}`);
-                      }}
-                      style={{
-                        padding: '10px 14px',
-                        borderRadius: '10px',
-                        border: `1px solid ${theme.silverBorder}`,
-                        background: theme.silverBadgeBg,
-                        color: theme.silverBadgeText,
-                        fontSize: '12px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Guardar
-                    </button>
-                  </div>
-                </CollapsibleSection>
-
-                <CollapsibleSection
                   title="Tipos de gastos"
                   subtitle={`${(data.expenseTypes || []).length} categorías (arriendo, luz, gel...)`}
                   isOpen={openCfg.gastosTipos}
@@ -6700,37 +6758,9 @@ export default function App() {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: '16px', fontWeight: 900 }}>
-                    {editingServiceId ? 'Editar corte' : 'Registrar corte'}
-                  </span>
-                  {isOwner && !editingServiceId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowServiceModal(false);
-                        openNewExpenseModal();
-                      }}
-                      style={{
-                        padding: '4px 9px',
-                        borderRadius: '999px',
-                        border: `1px solid ${theme.danger}`,
-                        backgroundColor: theme.dangerBg,
-                        color: theme.danger,
-                        fontSize: '10.5px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      + Registrar gasto
-                    </button>
-                  )}
-                </div>
-                <div style={{ fontSize: '11px', color: theme.silverText, fontWeight: 700 }}>
-                  Precio predeterminado: {renderMoney(data.defaultCutPrice)}
-                </div>
-              </div>
+              <span style={{ fontSize: '17px', fontWeight: 900 }}>
+                {editingServiceId ? 'Editar corte' : 'Registrar corte'}
+              </span>
               <button
                 type="button"
                 onClick={() => setShowServiceModal(false)}
@@ -6762,85 +6792,88 @@ export default function App() {
               </div>
             )}
 
-            {isOwner && (
-              <div>
-                <label style={{ fontSize: '11px', color: theme.textSecondary, display: 'block', marginBottom: '4px' }}>
-                  ¿Quién hizo el corte?
-                </label>
-                <select
-                  value={svcBarberUsername}
-                  onChange={(e) => setSvcBarberUsername(e.target.value)}
-                  style={baseInputStyle}
-                >
-                  {(data.appUsers || [])
-                    .filter((u) => u.active !== false)
-                    .map((u) => (
-                      <option key={u.id} value={u.username}>
-                        {u.displayName || u.username}
-                      </option>
-                    ))}
-                </select>
-              </div>
-            )}
-
-            <input
-              type="text"
-              placeholder="Tipo de corte *"
-              value={svcName}
-              onChange={(e) => {
-                setSvcName(e.target.value);
-                if (svcError) setSvcError('');
-              }}
-              style={{ ...baseInputStyle, fontWeight: 800 }}
-            />
-
-            <div>
-              <div style={{ fontSize: '11px', color: theme.textSecondary, marginBottom: '5px' }}>
-                Cortes predeterminados:
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
-                {(data.servicePresets || INITIAL_SERVICE_PRESETS).map((sp) => {
-                  const selected = svcName === sp;
-                  return (
-                    <button
-                      key={sp}
-                      type="button"
-                      onClick={() => {
-                        setSvcName(sp);
-                        const presetPrice = getPresetPrice(sp, data.servicePresetPrices, data.defaultCutPrice);
-                        setSvcPriceInput(Number(presetPrice).toLocaleString('es-CO'));
-                        if (svcError) setSvcError('');
-                      }}
-                      style={{
-                        padding: '5px 9px',
-                        borderRadius: '999px',
-                        border: selected ? `1.5px solid ${theme.borderStrong}` : `1px solid ${theme.border}`,
-                        background: selected ? theme.silverBadgeBg : theme.cardSubtle,
-                        color: selected ? theme.silverBadgeText : theme.textSecondary,
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {sp}
-                    </button>
-                  );
-                })}
-              </div>
+            {/* 1. Elegir corte rápido */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+              {(data.servicePresets || INITIAL_SERVICE_PRESETS).map((sp) => {
+                const selected = svcName === sp;
+                const spPrice = getPresetPrice(sp, data.servicePresetPrices);
+                return (
+                  <button
+                    key={sp}
+                    type="button"
+                    onClick={() => {
+                      setSvcName(sp);
+                      setSvcPriceInput(spPrice > 0 ? Number(spPrice).toLocaleString('es-CO') : '');
+                      if (svcError) setSvcError('');
+                    }}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '11px',
+                      border: selected ? `1.5px solid ${theme.borderStrong}` : `1px solid ${theme.border}`,
+                      background: selected ? theme.silverBadgeBg : theme.cardSubtle,
+                      color: selected ? theme.silverBadgeText : theme.textPrimary,
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sp}</span>
+                    {spPrice > 0 && (
+                      <span style={{ fontSize: '10.5px', opacity: 0.85, flexShrink: 0 }}>
+                        ${Math.round(spPrice / 1000)}k
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            <div>
-              <label style={{ fontSize: '11px', color: theme.textSecondary, display: 'block', marginBottom: '4px' }}>
-                Precio del corte (predeterminado listo, edítalo si cobraste más)
-              </label>
+            {/* 2. Nombre del corte y valor */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1.25fr 1fr', gap: '7px' }}>
+              <input
+                type="text"
+                placeholder="Tipo de corte *"
+                value={svcName}
+                onChange={(e) => {
+                  setSvcName(e.target.value);
+                  if (svcError) setSvcError('');
+                }}
+                style={{ ...baseInputStyle, fontWeight: 800 }}
+              />
               <input
                 type="text"
                 inputMode="numeric"
+                placeholder="Valor *"
                 value={svcPriceInput}
-                onChange={(e) => setSvcPriceInput(formatMoneyInput(e.target.value))}
-                style={{ ...baseInputStyle, fontWeight: 900 }}
+                onChange={(e) => {
+                  setSvcPriceInput(formatMoneyInput(e.target.value));
+                  if (svcError) setSvcError('');
+                }}
+                style={{ ...baseInputStyle, fontWeight: 900, textAlign: 'right' }}
               />
             </div>
+
+            {/* 3. Quién hizo el corte (solo Administrador, compacto) */}
+            {isOwner && (
+              <select
+                value={svcBarberUsername}
+                onChange={(e) => setSvcBarberUsername(e.target.value)}
+                style={{ ...baseInputStyle, fontWeight: 700 }}
+              >
+                {(data.appUsers || [])
+                  .filter((u) => u.active !== false)
+                  .map((u) => (
+                    <option key={u.id} value={u.username}>
+                      Barbero: {u.displayName || u.username}
+                    </option>
+                  ))}
+              </select>
+            )}
 
             <div>
               <label style={{ fontSize: '11px', color: theme.textSecondary, display: 'block', marginBottom: '5px' }}>
@@ -7393,6 +7426,15 @@ export default function App() {
                     appUsers: Array.isArray(data.appUsers) && data.appUsers.length > 0
                       ? data.appUsers
                       : INITIAL_APP_USERS,
+                    servicePresets: Array.isArray(data.servicePresets) && data.servicePresets.length > 0
+                      ? data.servicePresets
+                      : INITIAL_SERVICE_PRESETS,
+                    servicePresetPrices: {
+                      'Corte Normal': 0,
+                      'Corte + Barba': 0,
+                      'Corte y Raya': 0,
+                      'Cerquillo': 0,
+                    },
                     firstOpenedAt: new Date().toISOString(),
                     updatedAt: new Date().toISOString(),
                   };
