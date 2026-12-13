@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.36';
+const APP_VERSION = 'v1.0.37';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -683,6 +683,7 @@ export default function App() {
       a: d.activeSessionsByUser || {},
       t: d.nextTicketNumber || 101,
       p: d.defaultCutPrice || 20000,
+      sp: d.servicePresets || [],
       spp: d.servicePresetPrices || {},
       pm: d.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado'],
       h: d.heroTotalDays ?? 30,
@@ -1203,6 +1204,7 @@ export default function App() {
 
   // Modal Registrar Gasto (solo Administrador)
   const [showExpenseModal, setShowExpenseModal] = useState(false);
+  const [editingExpenseId, setEditingExpenseId] = useState(null);
   const [expType, setExpType] = useState('');
   const [expAmount, setExpAmount] = useState('');
   const [expDesc, setExpDesc] = useState('');
@@ -1839,9 +1841,20 @@ export default function App() {
   // --- Registro de Gastos (solo Administrador) ---
   const openNewExpenseModal = () => {
     if (!isOwner) return;
+    setEditingExpenseId(null);
     setExpType((data.expenseTypes && data.expenseTypes[0]) || 'Otros gastos');
     setExpAmount('');
     setExpDesc('');
+    setExpError('');
+    setShowExpenseModal(true);
+  };
+
+  const openEditExpenseModal = (exp) => {
+    if (!isOwner || !exp) return;
+    setEditingExpenseId(exp.id);
+    setExpType(exp.type || 'Otros gastos');
+    setExpAmount(Number(exp.amount || 0).toLocaleString('es-CO'));
+    setExpDesc(exp.description || '');
     setExpError('');
     setShowExpenseModal(true);
   };
@@ -1856,6 +1869,30 @@ export default function App() {
 
     if (!amount || amount <= 0) {
       setExpError('Escribe el valor del gasto.');
+      return;
+    }
+
+    if (editingExpenseId) {
+      setData((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((item) =>
+          item.id === editingExpenseId
+            ? {
+                ...item,
+                type: chosenType,
+                amount,
+                description: expDesc.trim(),
+                updatedBy: actorLabel,
+              }
+            : item
+        ),
+        updatedAt: new Date().toISOString(),
+      }));
+      setEditingExpenseId(null);
+      setExpAmount('');
+      setExpDesc('');
+      setShowExpenseModal(false);
+      triggerActionAnim('edit', 'Gasto actualizado', chosenType, `-${formatMoney(amount)}`);
       return;
     }
 
@@ -4679,6 +4716,76 @@ export default function App() {
               </div>
             )}
 
+            {/* Cierre de caja diario (Administrador) */}
+            {isOwner && (() => {
+              let hoyEfec = 0;
+              let hoyTransf = 0;
+              let hoyFiado = 0;
+              let hoyGastos = 0;
+              data.services.forEach((s) => {
+                if (!s.createdAt || getLocalDayKey(new Date(s.createdAt)) !== currentDayKey) return;
+                const pmL = String(s.paymentMethod || 'Efectivo').trim().toLowerCase();
+                const val = Number(s.price) || 0;
+                if (pmL === 'fiado') hoyFiado += val;
+                else if (pmL.includes('transf')) hoyTransf += val;
+                else hoyEfec += val;
+              });
+              data.expenses.forEach((e) => {
+                if (!e.createdAt || getLocalDayKey(new Date(e.createdAt)) !== currentDayKey) return;
+                hoyGastos += Number(e.amount) || 0;
+              });
+              const efectivoEnCaja = hoyEfec - hoyGastos;
+
+              return (
+                <section
+                  className="card-spring-in"
+                  style={{
+                    background: theme.card,
+                    border: `1.5px solid ${theme.borderStrong}`,
+                    borderRadius: '18px',
+                    padding: '14px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                    boxShadow: theme.cardShadow,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '13.5px', fontWeight: 900 }}>Cierre de caja hoy</span>
+                    <span style={{ fontSize: '11px', fontWeight: 800, color: theme.success }}>
+                      Caja: {renderMoney(efectivoEnCaja)}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px' }}>
+                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
+                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Efectivo</div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.success, marginTop: '2px' }}>
+                        {renderMoney(hoyEfec)}
+                      </div>
+                    </div>
+                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
+                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Transf.</div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.textPrimary, marginTop: '2px' }}>
+                        {renderMoney(hoyTransf)}
+                      </div>
+                    </div>
+                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
+                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Gastos</div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.danger, marginTop: '2px' }}>
+                        -{renderMoney(hoyGastos)}
+                      </div>
+                    </div>
+                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
+                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Fiado hoy</div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.danger, marginTop: '2px' }}>
+                        {renderMoney(hoyFiado)}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              );
+            })()}
+
             {/* Tarjetas financieras */}
             {isOwner ? (
               <section
@@ -5245,6 +5352,7 @@ export default function App() {
                     {sortedAllExpenses.slice(0, 5).map((exp) => (
                       <div
                         key={exp.id}
+                        onClick={() => openEditExpenseModal(exp)}
                         style={{
                           display: 'flex',
                           justifyContent: 'space-between',
@@ -5254,6 +5362,7 @@ export default function App() {
                           border: `1px solid ${theme.border}`,
                           borderRadius: '11px',
                           padding: '9px 11px',
+                          cursor: 'pointer',
                         }}
                       >
                         <div>
@@ -6393,6 +6502,11 @@ export default function App() {
                       setData((prev) => ({
                         ...prev,
                         servicePresets: [...(prev.servicePresets || []), clean],
+                        servicePresetPrices: {
+                          ...(prev.servicePresetPrices || {}),
+                          [clean]: (prev.servicePresetPrices && prev.servicePresetPrices[clean]) || 0,
+                        },
+                        updatedAt: new Date().toISOString(),
                       }));
                       setNewServicePreset('');
                       showToast(`Corte "${clean}" añadido`);
@@ -6423,25 +6537,140 @@ export default function App() {
                     </button>
                   </form>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {(data.servicePresets || []).map((sp) => {
-                      const currentSpPrice = getPresetPrice(sp, data.servicePresetPrices, data.defaultCutPrice);
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                    }}
+                    style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}
+                  >
+                    {(data.servicePresets || []).map((sp, spIdx) => {
+                      const currentSpPrice = getPresetPrice(sp, data.servicePresetPrices);
+                      const movePreset = (fromIdx, toIdx) => {
+                        setData((prev) => {
+                          const arr = [...(prev.servicePresets || [])];
+                          if (
+                            fromIdx < 0 ||
+                            toIdx < 0 ||
+                            fromIdx >= arr.length ||
+                            toIdx >= arr.length ||
+                            fromIdx === toIdx
+                          ) {
+                            return prev;
+                          }
+                          const [moved] = arr.splice(fromIdx, 1);
+                          arr.splice(toIdx, 0, moved);
+                          return {
+                            ...prev,
+                            servicePresets: arr,
+                            updatedAt: new Date().toISOString(),
+                          };
+                        });
+                      };
+
                       return (
                         <div
                           key={sp}
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', String(spIdx));
+                            e.currentTarget.style.transform = 'scale(1.02)';
+                            e.currentTarget.style.opacity = '0.85';
+                          }}
+                          onDragEnd={(e) => {
+                            e.currentTarget.style.transform = 'scale(1)';
+                            e.currentTarget.style.opacity = '1';
+                          }}
+                          onDragEnter={(e) => {
+                            e.preventDefault();
+                            const fromStr = e.dataTransfer.getData('text/plain');
+                            const fromIdx = fromStr !== '' ? Number(fromStr) : -1;
+                            if (fromIdx >= 0 && fromIdx !== spIdx) {
+                              movePreset(fromIdx, spIdx);
+                              e.dataTransfer.setData('text/plain', String(spIdx));
+                            }
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const fromIdx = Number(e.dataTransfer.getData('text/plain'));
+                            if (Number.isInteger(fromIdx) && fromIdx !== spIdx) {
+                              movePreset(fromIdx, spIdx);
+                            }
+                          }}
                           style={{
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
                             gap: '8px',
                             backgroundColor: theme.cardSubtle,
-                            border: `1px solid ${theme.border}`,
+                            border: `1px solid ${theme.borderStrong}`,
                             borderRadius: '11px',
                             padding: '8px 10px',
+                            transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, box-shadow 0.24s ease',
+                            cursor: 'grab',
                           }}
                         >
-                          <span style={{ fontSize: '12.5px', fontWeight: 800 }}>{sp}</span>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                            <span
+                              title="Arrastra para reordenar"
+                              style={{
+                                fontSize: '13px',
+                                color: theme.silverText,
+                                fontWeight: 900,
+                                userSelect: 'none',
+                              }}
+                            >
+                              ⋮⋮
+                            </span>
+                            <span style={{ fontSize: '12.5px', fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {sp}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              disabled={spIdx === 0}
+                              onClick={() => movePreset(spIdx, spIdx - 1)}
+                              title="Subir"
+                              style={{
+                                width: '24px',
+                                height: '24px',
+                                borderRadius: '7px',
+                                border: `1px solid ${theme.border}`,
+                                backgroundColor: theme.inputBg,
+                                color: spIdx === 0 ? theme.textMuted : theme.textPrimary,
+                                fontSize: '11px',
+                                fontWeight: 800,
+                                cursor: spIdx === 0 ? 'default' : 'pointer',
+                              }}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              disabled={spIdx === (data.servicePresets || []).length - 1}
+                              onClick={() => movePreset(spIdx, spIdx + 1)}
+                              title="Bajar"
+                              style={{
+                                width: '24px',
+                                height: '24px',
+                                borderRadius: '7px',
+                                border: `1px solid ${theme.border}`,
+                                backgroundColor: theme.inputBg,
+                                color:
+                                  spIdx === (data.servicePresets || []).length - 1
+                                    ? theme.textMuted
+                                    : theme.textPrimary,
+                                fontSize: '11px',
+                                fontWeight: 800,
+                                cursor:
+                                  spIdx === (data.servicePresets || []).length - 1
+                                    ? 'default'
+                                    : 'pointer',
+                              }}
+                            >
+                              ↓
+                            </button>
                             <input
                               type="text"
                               inputMode="numeric"
@@ -6459,8 +6688,8 @@ export default function App() {
                               }}
                               style={{
                                 ...baseInputStyle,
-                                width: '104px',
-                                padding: '5px 8px',
+                                width: '92px',
+                                padding: '5px 7px',
                                 textAlign: 'right',
                                 fontWeight: 800,
                                 fontSize: '13px',
@@ -6472,6 +6701,7 @@ export default function App() {
                                 setData((prev) => ({
                                   ...prev,
                                   servicePresets: (prev.servicePresets || []).filter((item) => item !== sp),
+                                  updatedAt: new Date().toISOString(),
                                 }))
                               }
                               style={{
@@ -6942,6 +7172,42 @@ export default function App() {
                       : `1px solid ${theme.border}`,
                 }}
               />
+              {(() => {
+                const knownClients = Array.from(
+                  new Set(
+                    (data.services || [])
+                      .map((s) => (s.clientName || '').trim())
+                      .filter(Boolean)
+                  )
+                ).slice(0, 5);
+                if (knownClients.length === 0) return null;
+                return (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '5px' }}>
+                    {knownClients.map((cl) => (
+                      <button
+                        key={cl}
+                        type="button"
+                        onClick={() => {
+                          setSvcClientName(cl);
+                          if (svcError) setSvcError('');
+                        }}
+                        style={{
+                          padding: '3px 8px',
+                          borderRadius: '999px',
+                          border: `1px solid ${theme.border}`,
+                          backgroundColor: theme.cardSubtle,
+                          color: theme.textSecondary,
+                          fontSize: '10.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {cl}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             <button
@@ -6998,7 +7264,9 @@ export default function App() {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '16px', fontWeight: 900 }}>Registrar gasto</span>
+              <span style={{ fontSize: '16px', fontWeight: 900 }}>
+                {editingExpenseId ? 'Editar gasto' : 'Registrar gasto'}
+              </span>
               <button
                 type="button"
                 onClick={() => setShowExpenseModal(false)}
