@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.37';
+const APP_VERSION = 'v1.0.38';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -1247,6 +1247,13 @@ export default function App() {
   const [newPaymentMethodInput, setNewPaymentMethodInput] = useState('');
   const [newExpenseTypeInput, setNewExpenseTypeInput] = useState('');
   const [resetStep, setResetStep] = useState(0);
+  const [draggingPresetIdx, setDraggingPresetIdx] = useState(null);
+  const [dragOverPresetIdx, setDragOverPresetIdx] = useState(null);
+  const [dragPresetOffsetY, setDragPresetOffsetY] = useState(0);
+  const dragPresetStartYRef = useRef(0);
+  const presetListRef = useRef(null);
+  const [presetToDelete, setPresetToDelete] = useState(null);
+  const [paymentMethodToDelete, setPaymentMethodToDelete] = useState(null);
   const [customAnonKey, setCustomAnonKey] = useState(() => {
     try {
       return localStorage.getItem('kanner_stilo_custom_anon_key_v1') || '';
@@ -6303,45 +6310,45 @@ export default function App() {
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                     {(data.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado']).map((pm) => {
-                      const isCore = ['efectivo', 'transferencia', 'fiado'].includes(String(pm || '').toLowerCase());
+                      const totalPm = (data.paymentMethods || []).length;
                       return (
                         <span
                           key={pm}
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '5px',
-                            padding: '5px 10px',
+                            gap: '6px',
+                            padding: '6px 11px',
                             borderRadius: '999px',
                             background: theme.silverSoft,
                             border: `1px solid ${theme.borderStrong}`,
-                            fontSize: '11.5px',
+                            fontSize: '12px',
                             fontWeight: 800,
                           }}
                         >
                           <span>{pm}</span>
-                          {!isCore && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setData((prev) => ({
-                                  ...prev,
-                                  paymentMethods: (prev.paymentMethods || []).filter((item) => item !== pm),
-                                  updatedAt: new Date().toISOString(),
-                                }))
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (totalPm <= 1) {
+                                showToast('Debe quedar al menos un método de pago');
+                                return;
                               }
-                              style={{
-                                background: 'none',
-                                border: 'none',
-                                color: theme.textSecondary,
-                                cursor: 'pointer',
-                                fontSize: '11px',
-                                padding: 0,
-                              }}
-                            >
-                              ✕
-                            </button>
-                          )}
+                              setPaymentMethodToDelete(pm);
+                            }}
+                            title={`Eliminar ${pm}`}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: theme.danger,
+                              cursor: 'pointer',
+                              fontSize: '12px',
+                              fontWeight: 900,
+                              padding: '0 2px',
+                            }}
+                          >
+                            ✕
+                          </button>
                         </span>
                       );
                     })}
@@ -6538,17 +6545,23 @@ export default function App() {
                   </form>
 
                   <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                    }}
-                    style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}
+                    ref={presetListRef}
+                    style={{ display: 'flex', flexDirection: 'column', gap: '7px', position: 'relative' }}
                   >
                     {(data.servicePresets || []).map((sp, spIdx) => {
                       const currentSpPrice = getPresetPrice(sp, data.servicePresetPrices);
-                      const movePreset = (fromIdx, toIdx) => {
+                      const isDraggingThis = draggingPresetIdx === spIdx;
+                      const isTargetSlot =
+                        draggingPresetIdx !== null &&
+                        dragOverPresetIdx === spIdx &&
+                        draggingPresetIdx !== spIdx;
+
+                      const commitReorder = (fromIdx, toIdx) => {
                         setData((prev) => {
                           const arr = [...(prev.servicePresets || [])];
                           if (
+                            fromIdx === null ||
+                            toIdx === null ||
                             fromIdx < 0 ||
                             toIdx < 0 ||
                             fromIdx >= arr.length ||
@@ -6567,110 +6580,115 @@ export default function App() {
                         });
                       };
 
+                      const handleGripPointerDown = (e) => {
+                        e.stopPropagation();
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {
+                          // Ignorar
+                        }
+                        dragPresetStartYRef.current = e.clientY;
+                        setDraggingPresetIdx(spIdx);
+                        setDragOverPresetIdx(spIdx);
+                        setDragPresetOffsetY(0);
+                      };
+
+                      const handleGripPointerMove = (e) => {
+                        if (draggingPresetIdx !== spIdx) return;
+                        e.preventDefault();
+                        const dy = e.clientY - dragPresetStartYRef.current;
+                        setDragPresetOffsetY(dy);
+                        if (presetListRef.current) {
+                          const children = Array.from(presetListRef.current.children);
+                          let closestIdx = spIdx;
+                          let minDist = Infinity;
+                          children.forEach((child, idx) => {
+                            const rect = child.getBoundingClientRect();
+                            const midY = rect.top + rect.height / 2;
+                            const dist = Math.abs(e.clientY - midY);
+                            if (dist < minDist) {
+                              minDist = dist;
+                              closestIdx = idx;
+                            }
+                          });
+                          if (closestIdx !== dragOverPresetIdx) {
+                            setDragOverPresetIdx(closestIdx);
+                          }
+                        }
+                      };
+
+                      const handleGripPointerUp = (e) => {
+                        if (draggingPresetIdx !== spIdx) return;
+                        try {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        } catch {
+                          // Ignorar
+                        }
+                        const targetIdx = dragOverPresetIdx;
+                        setDraggingPresetIdx(null);
+                        setDragOverPresetIdx(null);
+                        setDragPresetOffsetY(0);
+                        if (targetIdx !== null && targetIdx !== spIdx) {
+                          commitReorder(spIdx, targetIdx);
+                        }
+                      };
+
                       return (
                         <div
                           key={sp}
-                          draggable
-                          onDragStart={(e) => {
-                            e.dataTransfer.effectAllowed = 'move';
-                            e.dataTransfer.setData('text/plain', String(spIdx));
-                            e.currentTarget.style.transform = 'scale(1.02)';
-                            e.currentTarget.style.opacity = '0.85';
-                          }}
-                          onDragEnd={(e) => {
-                            e.currentTarget.style.transform = 'scale(1)';
-                            e.currentTarget.style.opacity = '1';
-                          }}
-                          onDragEnter={(e) => {
-                            e.preventDefault();
-                            const fromStr = e.dataTransfer.getData('text/plain');
-                            const fromIdx = fromStr !== '' ? Number(fromStr) : -1;
-                            if (fromIdx >= 0 && fromIdx !== spIdx) {
-                              movePreset(fromIdx, spIdx);
-                              e.dataTransfer.setData('text/plain', String(spIdx));
-                            }
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            const fromIdx = Number(e.dataTransfer.getData('text/plain'));
-                            if (Number.isInteger(fromIdx) && fromIdx !== spIdx) {
-                              movePreset(fromIdx, spIdx);
-                            }
-                          }}
                           style={{
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
                             gap: '8px',
                             backgroundColor: theme.cardSubtle,
-                            border: `1px solid ${theme.borderStrong}`,
-                            borderRadius: '11px',
+                            border: isDraggingThis
+                              ? `1.5px solid ${theme.silverText}`
+                              : isTargetSlot
+                              ? `1.5px dashed ${theme.silverText}`
+                              : `1px solid ${theme.borderStrong}`,
+                            borderRadius: '12px',
                             padding: '8px 10px',
-                            transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, box-shadow 0.24s ease',
-                            cursor: 'grab',
+                            transform: isDraggingThis
+                              ? `translateY(${dragPresetOffsetY}px) scale(1.03)`
+                              : 'translateY(0) scale(1)',
+                            zIndex: isDraggingThis ? 20 : 1,
+                            boxShadow: isDraggingThis ? theme.heroShadow : 'none',
+                            transition: isDraggingThis
+                              ? 'box-shadow 0.15s ease'
+                              : 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease',
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
                             <span
-                              title="Arrastra para reordenar"
+                              onPointerDown={handleGripPointerDown}
+                              onPointerMove={handleGripPointerMove}
+                              onPointerUp={handleGripPointerUp}
+                              onPointerCancel={handleGripPointerUp}
+                              title="Mantén y desliza para mover"
                               style={{
-                                fontSize: '13px',
+                                touchAction: 'none',
+                                userSelect: 'none',
+                                WebkitUserSelect: 'none',
+                                cursor: isDraggingThis ? 'grabbing' : 'grab',
+                                padding: '6px 6px',
+                                borderRadius: '8px',
+                                backgroundColor: theme.inputBg,
+                                border: `1px solid ${theme.border}`,
+                                fontSize: '14px',
+                                lineHeight: 1,
                                 color: theme.silverText,
                                 fontWeight: 900,
-                                userSelect: 'none',
+                                flexShrink: 0,
                               }}
                             >
                               ⋮⋮
                             </span>
-                            <span style={{ fontSize: '12.5px', fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <span style={{ fontSize: '13px', fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {sp}
                             </span>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
-                            <button
-                              type="button"
-                              disabled={spIdx === 0}
-                              onClick={() => movePreset(spIdx, spIdx - 1)}
-                              title="Subir"
-                              style={{
-                                width: '24px',
-                                height: '24px',
-                                borderRadius: '7px',
-                                border: `1px solid ${theme.border}`,
-                                backgroundColor: theme.inputBg,
-                                color: spIdx === 0 ? theme.textMuted : theme.textPrimary,
-                                fontSize: '11px',
-                                fontWeight: 800,
-                                cursor: spIdx === 0 ? 'default' : 'pointer',
-                              }}
-                            >
-                              ↑
-                            </button>
-                            <button
-                              type="button"
-                              disabled={spIdx === (data.servicePresets || []).length - 1}
-                              onClick={() => movePreset(spIdx, spIdx + 1)}
-                              title="Bajar"
-                              style={{
-                                width: '24px',
-                                height: '24px',
-                                borderRadius: '7px',
-                                border: `1px solid ${theme.border}`,
-                                backgroundColor: theme.inputBg,
-                                color:
-                                  spIdx === (data.servicePresets || []).length - 1
-                                    ? theme.textMuted
-                                    : theme.textPrimary,
-                                fontSize: '11px',
-                                fontWeight: 800,
-                                cursor:
-                                  spIdx === (data.servicePresets || []).length - 1
-                                    ? 'default'
-                                    : 'pointer',
-                              }}
-                            >
-                              ↓
-                            </button>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                             <input
                               type="text"
                               inputMode="numeric"
@@ -6688,8 +6706,8 @@ export default function App() {
                               }}
                               style={{
                                 ...baseInputStyle,
-                                width: '92px',
-                                padding: '5px 7px',
+                                width: '100px',
+                                padding: '5px 8px',
                                 textAlign: 'right',
                                 fontWeight: 800,
                                 fontSize: '13px',
@@ -6697,20 +6715,27 @@ export default function App() {
                             />
                             <button
                               type="button"
-                              onClick={() =>
-                                setData((prev) => ({
-                                  ...prev,
-                                  servicePresets: (prev.servicePresets || []).filter((item) => item !== sp),
-                                  updatedAt: new Date().toISOString(),
-                                }))
-                              }
+                              onClick={() => {
+                                if ((data.servicePresets || []).length <= 1) {
+                                  showToast('Debe quedar al menos un corte rápido');
+                                  return;
+                                }
+                                setPresetToDelete(sp);
+                              }}
+                              title="Eliminar corte"
                               style={{
-                                background: 'none',
-                                border: 'none',
-                                color: theme.textSecondary,
+                                width: '26px',
+                                height: '26px',
+                                borderRadius: '8px',
+                                border: `1px solid ${theme.danger}`,
+                                backgroundColor: theme.dangerBg,
+                                color: theme.danger,
                                 cursor: 'pointer',
                                 fontSize: '12px',
-                                padding: '2px 4px',
+                                fontWeight: 800,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
                               }}
                             >
                               ✕
@@ -7179,33 +7204,33 @@ export default function App() {
                       .map((s) => (s.clientName || '').trim())
                       .filter(Boolean)
                   )
-                ).slice(0, 5);
+                ).sort((a, b) => a.localeCompare(b, 'es'));
                 if (knownClients.length === 0) return null;
                 return (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '5px' }}>
+                  <select
+                    value={knownClients.includes(svcClientName) ? svcClientName : ''}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setSvcClientName(e.target.value);
+                        if (svcError) setSvcError('');
+                      }
+                    }}
+                    style={{
+                      ...baseInputStyle,
+                      marginTop: '6px',
+                      padding: '8px 10px',
+                      fontSize: '13px',
+                      color: theme.textSecondary,
+                      fontWeight: 700,
+                    }}
+                  >
+                    <option value="">Seleccionar nombre del cliente ({knownClients.length})...</option>
                     {knownClients.map((cl) => (
-                      <button
-                        key={cl}
-                        type="button"
-                        onClick={() => {
-                          setSvcClientName(cl);
-                          if (svcError) setSvcError('');
-                        }}
-                        style={{
-                          padding: '3px 8px',
-                          borderRadius: '999px',
-                          border: `1px solid ${theme.border}`,
-                          backgroundColor: theme.cardSubtle,
-                          color: theme.textSecondary,
-                          fontSize: '10.5px',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
+                      <option key={cl} value={cl}>
                         {cl}
-                      </button>
+                      </option>
                     ))}
-                  </div>
+                  </select>
                 );
               })()}
             </div>
@@ -7616,6 +7641,166 @@ export default function App() {
               <button
                 type="button"
                 onClick={confirmDeleteExpense}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: theme.danger,
+                  color: '#FFFFFF',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmar eliminar corte rápido */}
+      {presetToDelete && isOwner && (
+        <div
+          className="backdrop-fade-in"
+          onClick={() => setPresetToDelete(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 85,
+            backgroundColor: 'rgba(0, 0, 0, 0.8)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div
+            className="modal-pop-in"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '340px',
+              backgroundColor: theme.cardSolid,
+              border: `1px solid ${theme.danger}`,
+              borderRadius: '20px',
+              padding: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ fontSize: '15px', fontWeight: 800 }}>¿Eliminar corte rápido?</div>
+            <div style={{ fontSize: '12.5px', color: theme.textSecondary }}>
+              Se quitará <strong>{presetToDelete}</strong> de la lista de cortes rápidos.
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setPresetToDelete(null)}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: `1px solid ${theme.border}`,
+                  backgroundColor: theme.cardSubtle,
+                  color: theme.textPrimary,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = presetToDelete;
+                  setPresetToDelete(null);
+                  setData((prev) => ({
+                    ...prev,
+                    servicePresets: (prev.servicePresets || []).filter((item) => item !== target),
+                    updatedAt: new Date().toISOString(),
+                  }));
+                  showToast(`Corte "${target}" eliminado`);
+                }}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: theme.danger,
+                  color: '#FFFFFF',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmar eliminar método de pago */}
+      {paymentMethodToDelete && isOwner && (
+        <div
+          className="backdrop-fade-in"
+          onClick={() => setPaymentMethodToDelete(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 85,
+            backgroundColor: 'rgba(0, 0, 0, 0.8)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div
+            className="modal-pop-in"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '340px',
+              backgroundColor: theme.cardSolid,
+              border: `1px solid ${theme.danger}`,
+              borderRadius: '20px',
+              padding: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ fontSize: '15px', fontWeight: 800 }}>¿Eliminar método de pago?</div>
+            <div style={{ fontSize: '12.5px', color: theme.textSecondary }}>
+              Se quitará <strong>{paymentMethodToDelete}</strong> de los métodos de pago disponibles.
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setPaymentMethodToDelete(null)}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: `1px solid ${theme.border}`,
+                  backgroundColor: theme.cardSubtle,
+                  color: theme.textPrimary,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = paymentMethodToDelete;
+                  setPaymentMethodToDelete(null);
+                  setData((prev) => ({
+                    ...prev,
+                    paymentMethods: (prev.paymentMethods || []).filter((item) => item !== target),
+                    updatedAt: new Date().toISOString(),
+                  }));
+                  showToast(`Método "${target}" eliminado`);
+                }}
                 style={{
                   padding: '10px',
                   borderRadius: '10px',
