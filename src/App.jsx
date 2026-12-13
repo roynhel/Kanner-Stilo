@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.0.34';
+const APP_VERSION = 'v1.0.35';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -137,6 +137,12 @@ const DEFAULT_DATA = {
   services: [],
   expenses: [],
   servicePresets: INITIAL_SERVICE_PRESETS,
+  servicePresetPrices: {
+    'Corte + Barba': 25000,
+    'Corte Normal': 20000,
+    'Corte y Raya': 22000,
+    'Cerquillo': 12000,
+  },
   expenseTypes: INITIAL_EXPENSE_TYPES,
   paymentMethods: ['Efectivo', 'Transferencia', 'Fiado'],
   appUsers: INITIAL_APP_USERS,
@@ -188,6 +194,14 @@ const formatMoney = (value) => {
     currency: 'COP',
     maximumFractionDigits: 0,
   }).format(num);
+};
+
+const getPresetPrice = (presetName, presetPricesMap, fallbackCutPrice) => {
+  if (presetName && presetPricesMap && Object.prototype.hasOwnProperty.call(presetPricesMap, presetName)) {
+    const val = Number(presetPricesMap[presetName]);
+    if (Number.isFinite(val) && val > 0) return val;
+  }
+  return Number(fallbackCutPrice) || 20000;
 };
 
 const parseMoneyInput = (str) => {
@@ -337,6 +351,15 @@ const normalizeStoredData = (parsed) => {
       Array.isArray(parsed?.servicePresets) && parsed.servicePresets.length > 0
         ? parsed.servicePresets
         : INITIAL_SERVICE_PRESETS,
+    servicePresetPrices:
+      parsed?.servicePresetPrices && typeof parsed.servicePresetPrices === 'object'
+        ? parsed.servicePresetPrices
+        : {
+            'Corte + Barba': 25000,
+            'Corte Normal': 20000,
+            'Corte y Raya': 22000,
+            'Cerquillo': 12000,
+          },
     expenseTypes:
       Array.isArray(parsed?.expenseTypes) && parsed.expenseTypes.length > 0
         ? parsed.expenseTypes
@@ -660,6 +683,7 @@ export default function App() {
       a: d.activeSessionsByUser || {},
       t: d.nextTicketNumber || 101,
       p: d.defaultCutPrice || 20000,
+      spp: d.servicePresetPrices || {},
       pm: d.paymentMethods || ['Efectivo', 'Transferencia', 'Fiado'],
       h: d.heroTotalDays ?? 30,
       pd: d.weeklyPayDay ?? 1,
@@ -1174,6 +1198,7 @@ export default function App() {
   const [svcPriceInput, setSvcPriceInput] = useState('');
   const [svcError, setSvcError] = useState('');
   const [serviceToDelete, setServiceToDelete] = useState(null);
+  const [confirmFiadoTarget, setConfirmFiadoTarget] = useState(null);
   const [selectedServiceDetail, setSelectedServiceDetail] = useState(null);
 
   // Modal Registrar Gasto (solo Administrador)
@@ -1920,6 +1945,8 @@ export default function App() {
 
     if (isOwner) {
       data.services.forEach((svc) => {
+        const isFiado = String(svc.paymentMethod || '').trim().toLowerCase() === 'fiado';
+        if (isFiado) return;
         const val = Number(svc.price) || 0;
         const t = new Date(svc.createdAt || 0).getTime();
         if (svc.createdAt && getLocalDayKey(new Date(svc.createdAt)) === currentDayKey) {
@@ -1932,6 +1959,8 @@ export default function App() {
       });
     } else {
       visibleServices.forEach((svc) => {
+        const isFiado = String(svc.paymentMethod || '').trim().toLowerCase() === 'fiado';
+        if (isFiado) return;
         const val = Number(svc.price) || 0;
         weekOrWindowTotal += val;
         if (svc.createdAt && getLocalDayKey(new Date(svc.createdAt)) === currentDayKey) {
@@ -2002,6 +2031,7 @@ export default function App() {
     const barberMap = {};
 
     sourceServices.forEach((s) => {
+      if (String(s.paymentMethod || '').trim().toLowerCase() === 'fiado') return;
       const price = Number(s.price) || 0;
       const bUser = sanitizeUsernameInput(s.barberUsername || s.createdByUsername || 'barbero');
       const bName = s.barberName || bUser || 'Barbero';
@@ -2133,6 +2163,7 @@ export default function App() {
       let dInc = 0;
       let dExp = 0;
       rawSvcPool.forEach((s) => {
+        if (String(s.paymentMethod || '').trim().toLowerCase() === 'fiado') return;
         if (s.createdAt && getLocalDayKey(new Date(s.createdAt)) === currentDayKey) {
           dInc += Number(s.price) || 0;
         }
@@ -2159,6 +2190,7 @@ export default function App() {
         let dayIncome = 0;
         let dayExp = 0;
         rawSvcPool.forEach((s) => {
+          if (String(s.paymentMethod || '').trim().toLowerCase() === 'fiado') return;
           if (s.createdAt && getLocalDayKey(new Date(s.createdAt)) === dKey) {
             dayIncome += Number(s.price) || 0;
           }
@@ -3367,11 +3399,27 @@ export default function App() {
                       {renderMoney(summaryMetrics.allTotal)}
                     </div>
                   </div>
-                  <div style={{ textAlign: 'right' }}>
+                  <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
                     <div style={{ fontSize: '11px', color: theme.heroMuted, fontWeight: 700 }}>Corte base</div>
-                    <div style={{ fontSize: '14px', fontWeight: 800, color: theme.heroSubValue, marginTop: '2px' }}>
+                    <div style={{ fontSize: '14px', fontWeight: 800, color: theme.heroSubValue }}>
                       {renderMoney(data.defaultCutPrice)}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => navigateTab('fiados')}
+                      style={{
+                        background: theme.heroPillBg,
+                        border: `1px solid ${theme.heroPillBorder}`,
+                        color: theme.heroPillText,
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        padding: '3px 8px',
+                        borderRadius: '999px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Cortes fiados →
+                    </button>
                   </div>
                 </div>
               ) : (
@@ -4321,7 +4369,13 @@ export default function App() {
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
                       <button
                         type="button"
-                        onClick={() => handleMarkFiadoPaid(svc.id, 'Efectivo')}
+                        onClick={() =>
+                          setConfirmFiadoTarget({
+                            svcId: svc.id,
+                            payMethod: 'Efectivo',
+                            label: `#${svc.ticketNumber} • ${svc.clientName || svc.serviceName} (${formatMoney(svc.price)})`,
+                          })
+                        }
                         style={{
                           padding: '8px',
                           borderRadius: '10px',
@@ -4337,7 +4391,13 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleMarkFiadoPaid(svc.id, 'Transferencia')}
+                        onClick={() =>
+                          setConfirmFiadoTarget({
+                            svcId: svc.id,
+                            payMethod: 'Transferencia',
+                            label: `#${svc.ticketNumber} • ${svc.clientName || svc.serviceName} (${formatMoney(svc.price)})`,
+                          })
+                        }
                         style={{
                           padding: '8px',
                           borderRadius: '10px',
@@ -6305,44 +6365,72 @@ export default function App() {
                     </button>
                   </form>
 
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    {(data.servicePresets || []).map((sp) => (
-                      <span
-                        key={sp}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          padding: '5px 9px',
-                          borderRadius: '999px',
-                          background: theme.silverSoft,
-                          border: `1px solid ${theme.border}`,
-                          fontSize: '11.5px',
-                          fontWeight: 700,
-                        }}
-                      >
-                        <span>{sp}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setData((prev) => ({
-                              ...prev,
-                              servicePresets: (prev.servicePresets || []).filter((item) => item !== sp),
-                            }))
-                          }
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {(data.servicePresets || []).map((sp) => {
+                      const currentSpPrice = getPresetPrice(sp, data.servicePresetPrices, data.defaultCutPrice);
+                      return (
+                        <div
+                          key={sp}
                           style={{
-                            background: 'none',
-                            border: 'none',
-                            color: theme.textSecondary,
-                            cursor: 'pointer',
-                            fontSize: '11px',
-                            padding: 0,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            backgroundColor: theme.cardSubtle,
+                            border: `1px solid ${theme.border}`,
+                            borderRadius: '11px',
+                            padding: '8px 10px',
                           }}
                         >
-                          ✕
-                        </button>
-                      </span>
-                    ))}
+                          <span style={{ fontSize: '12.5px', fontWeight: 800 }}>{sp}</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={Number(currentSpPrice).toLocaleString('es-CO')}
+                              onChange={(e) => {
+                                const parsedVal = parseMoneyInput(e.target.value);
+                                setData((prev) => ({
+                                  ...prev,
+                                  servicePresetPrices: {
+                                    ...(prev.servicePresetPrices || {}),
+                                    [sp]: parsedVal,
+                                  },
+                                  updatedAt: new Date().toISOString(),
+                                }));
+                              }}
+                              style={{
+                                ...baseInputStyle,
+                                width: '104px',
+                                padding: '5px 8px',
+                                textAlign: 'right',
+                                fontWeight: 800,
+                                fontSize: '13px',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setData((prev) => ({
+                                  ...prev,
+                                  servicePresets: (prev.servicePresets || []).filter((item) => item !== sp),
+                                }))
+                              }
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: theme.textSecondary,
+                                cursor: 'pointer',
+                                fontSize: '12px',
+                                padding: '2px 4px',
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </CollapsibleSection>
 
@@ -6719,7 +6807,8 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setSvcName(sp);
-                        setSvcPriceInput(Number(data.defaultCutPrice || 20000).toLocaleString('es-CO'));
+                        const presetPrice = getPresetPrice(sp, data.servicePresetPrices, data.defaultCutPrice);
+                        setSvcPriceInput(Number(presetPrice).toLocaleString('es-CO'));
                         if (svcError) setSvcError('');
                       }}
                       style={{
@@ -7010,6 +7099,97 @@ export default function App() {
         </div>
       )}
 
+      {/* Confirmar cobro de corte fiado */}
+      {confirmFiadoTarget && (
+        <div
+          className="backdrop-fade-in"
+          onClick={() => setConfirmFiadoTarget(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 83,
+            backgroundColor: 'rgba(0, 0, 0, 0.8)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div
+            className="modal-pop-in"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '340px',
+              backgroundColor: theme.cardSolid,
+              border: `1.5px solid ${theme.borderStrong}`,
+              borderRadius: '20px',
+              padding: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ fontSize: '15px', fontWeight: 900 }}>
+              Confirmar pago en {confirmFiadoTarget.payMethod}
+            </div>
+            <div style={{ fontSize: '12.5px', color: theme.textSecondary }}>
+              ¿Confirmas que ya te pagaron {confirmFiadoTarget.label}?
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setConfirmFiadoTarget(null)}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: `1px solid ${theme.border}`,
+                  backgroundColor: theme.cardSubtle,
+                  color: theme.textPrimary,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmFiadoTarget;
+                  setConfirmFiadoTarget(null);
+                  setData((prev) => ({
+                    ...prev,
+                    services: (prev.services || []).map((item) =>
+                      item.id === target.svcId
+                        ? {
+                            ...item,
+                            paymentMethod: target.payMethod,
+                            paidAt: new Date().toISOString(),
+                            updatedBy: actorLabel,
+                          }
+                        : item
+                    ),
+                    updatedAt: new Date().toISOString(),
+                  }));
+                  showToast(`Corte fiado cobrado (${target.payMethod})`);
+                }}
+                style={{
+                  padding: '10px',
+                  borderRadius: '10px',
+                  border: `1px solid ${theme.success}`,
+                  backgroundColor: theme.successBg,
+                  color: theme.success,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                Confirmar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Confirmar borrar corte */}
       {serviceToDelete && (
         <div
@@ -7237,19 +7417,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Barra inferior fija: color sólido puro, ajustada para iPhone y botón + un poco más grande */}
+      {/* Barra inferior estática de lado a lado, color sólido puro */}
       <nav
         style={{
           position: 'fixed',
-          bottom: '10px',
-          left: '12px',
-          right: '12px',
+          bottom: 0,
+          left: 0,
+          right: 0,
           zIndex: 30,
           backgroundColor: theme.navBg,
-          border: `1.5px solid ${theme.borderStrong}`,
-          borderRadius: '22px',
-          padding: '8px 12px calc(10px + env(safe-area-inset-bottom))',
-          boxShadow: theme.heroShadow,
+          borderTop: `1px solid ${theme.borderStrong}`,
+          borderRadius: 0,
+          padding: '8px 14px calc(10px + env(safe-area-inset-bottom))',
+          boxShadow: theme.cardShadow,
         }}
       >
         <div
