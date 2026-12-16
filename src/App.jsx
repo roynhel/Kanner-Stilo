@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.1.2';
+const APP_VERSION = 'v1.2';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -11,16 +11,6 @@ const DEVICE_THEME_KEY = 'kanner_stilo_device_theme_v1';
 
 const SUPABASE_URL = 'https://vvmggofxxdwmdlwajriy.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ2bWdnb2Z4eGR3bWRsd2Fqcml5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwMjIyODQsImV4cCI6MjExMjU5ODI4NH0.gCWNfcnTxZA2rLmHNBczUR0OoADBeOzBF7qGdeT7cL0';
-
-const resolvedInitialKey = (() => {
-  try {
-    const savedKey = localStorage.getItem('kanner_stilo_custom_anon_key_v1');
-    if (savedKey && savedKey.trim().startsWith('eyJ')) return savedKey.trim();
-  } catch {
-    // Ignorar
-  }
-  return SUPABASE_PUBLISHABLE_KEY;
-})();
 
 const getActiveSupabaseKey = () => {
   try {
@@ -1275,7 +1265,6 @@ export default function App() {
   // Estadísticas y Gráfico Ingresos vs Gastos
   const [statsPeriod, setStatsPeriod] = useState('semana');
   const [chartPeriod, setChartPeriod] = useState('semana');
-  const [barberChartPeriod, setBarberChartPeriod] = useState('semana');
   const [showMonthPicker, setShowMonthPicker] = useState(false);
   const [selectedStatsMonth, setSelectedStatsMonth] = useState(() => {
     const now = new Date();
@@ -1353,6 +1342,24 @@ export default function App() {
   });
 
   const toggleCfg = (k) => setOpenCfg((prev) => ({ ...prev, [k]: !prev[k] }));
+
+  // Animación limpia al entrar o actualizar a una nueva versión (sin lista de novedades)
+  useEffect(() => {
+    const VERSION_SEEN_KEY = 'kanner_stilo_last_seen_version_v1';
+    try {
+      const lastSeen = localStorage.getItem(VERSION_SEEN_KEY);
+      if (lastSeen !== APP_VERSION) {
+        localStorage.setItem(VERSION_SEEN_KEY, APP_VERSION);
+        const verLabel = APP_VERSION.replace(/^v/i, '');
+        const timer = setTimeout(() => {
+          triggerActionAnim('version', 'Actualizado', `Nueva versión ${verLabel}`, '');
+        }, 120);
+        return () => clearTimeout(timer);
+      }
+    } catch {
+      // Ignorar
+    }
+  }, [triggerActionAnim]);
 
   // Reiniciar contador de 12 horas ante cualquier interacción del usuario y cerrar sesión si pasan 12h sin uso
   useEffect(() => {
@@ -1997,6 +2004,8 @@ export default function App() {
         createdByUsername: sanitizeUsernameInput(sessionUser?.username),
       };
 
+      setShowServiceModal(false);
+      triggerActionAnim('cut', `Corte #${ticket} registrado`, cleanService, `+${formatMoney(amount)}`);
       setData((prev) => {
         const existingClients = Array.isArray(prev.savedClients) ? prev.savedClients : [];
         const hasClient =
@@ -2010,7 +2019,7 @@ export default function App() {
           updatedAt: new Date().toISOString(),
         };
       });
-      triggerActionAnim('cut', `Corte #${ticket} registrado`, cleanService, `+${formatMoney(amount)}`);
+      return;
     }
 
     setShowServiceModal(false);
@@ -2628,7 +2637,6 @@ export default function App() {
     weeklyCycleInfo,
     selectedStatsMonth,
     selectedChartMonth,
-    barberChartPeriod,
   ]);
 
   // --- Movimientos combinados (Cortes + Gastos) para el menú de tres rayitas del Administrador ---
@@ -3204,7 +3212,6 @@ export default function App() {
         .card-spring-in { animation: cardSpringIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both; }
         .modal-pop-in { animation: modalPopIn 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
         .center-celeb-pop { animation: centerCelebPop 0.9s cubic-bezier(0.25, 0.8, 0.25, 1) forwards; will-change: opacity, transform; backface-visibility: hidden; }
-        .pulse-ring-anim { animation: pulseRing 1.2s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
         .backdrop-fade-in { animation: backdropFadeIn 0.22s ease; }
         .drawer-slide-in { animation: drawerSlideIn 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
       `}</style>
@@ -3213,9 +3220,10 @@ export default function App() {
       {actionAnim && (() => {
         const isNegative = actionAnim.kind === 'expense' || actionAnim.kind === 'delete';
         const isPayout = actionAnim.kind === 'payout';
-        const accentColor = isNegative ? theme.danger : theme.success;
-        const accentBg = isNegative ? theme.dangerBg : theme.successBg;
-        const iconChar = isNegative ? '−' : isPayout ? '$' : '✓';
+        const isVersion = actionAnim.kind === 'version';
+        const accentColor = isNegative ? theme.danger : isVersion ? theme.silverText : theme.success;
+        const accentBg = isNegative ? theme.dangerBg : isVersion ? theme.silverSoft : theme.successBg;
+        const iconChar = isNegative ? '−' : isPayout ? '$' : isVersion ? '★' : '✓';
 
         return (
           <div
@@ -4731,24 +4739,6 @@ export default function App() {
 
           const debtorsList = Object.values(debtorsMap).sort((a, b) => b.totalOwed - a.totalOwed);
 
-          const handleMarkFiadoPaid = (svcId, payMethod = 'Efectivo') => {
-            setData((prev) => ({
-              ...prev,
-              services: (prev.services || []).map((item) =>
-                item.id === svcId
-                  ? {
-                      ...item,
-                      paymentMethod: payMethod,
-                      paidAt: new Date().toISOString(),
-                      updatedBy: actorLabel,
-                    }
-                  : item
-              ),
-              updatedAt: new Date().toISOString(),
-            }));
-            showToast(`Corte fiado cobrado (${payMethod})`);
-          };
-
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -5155,66 +5145,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Cierre de caja diario (Administrador — minimizable) */}
-            {isOwner && (() => {
-              let hoyEfec = 0;
-              let hoyTransf = 0;
-              let hoyFiado = 0;
-              let hoyGastos = 0;
-              data.services.forEach((s) => {
-                if (!s.createdAt || getLocalDayKey(new Date(s.createdAt)) !== currentDayKey) return;
-                const pmL = String(s.paymentMethod || 'Efectivo').trim().toLowerCase();
-                const val = Number(s.price) || 0;
-                if (pmL === 'fiado') hoyFiado += val;
-                else if (pmL.includes('transf')) hoyTransf += val;
-                else hoyEfec += val;
-              });
-              data.expenses.forEach((e) => {
-                if (!e.createdAt || getLocalDayKey(new Date(e.createdAt)) !== currentDayKey) return;
-                hoyGastos += Number(e.amount) || 0;
-              });
-              const efectivoEnCaja = hoyEfec - hoyGastos;
-
-              return (
-                <CollapsibleSection
-                  title="Cierre de caja hoy"
-                  subtitle={`Caja física: ${renderMoney(efectivoEnCaja)} • Toca para abrir`}
-                  isOpen={openStatsBlocks.cierreCaja}
-                  onToggle={() =>
-                    setOpenStatsBlocks((prev) => ({ ...prev, cierreCaja: !prev.cierreCaja }))
-                  }
-                  theme={theme}
-                >
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px' }}>
-                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
-                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Efectivo</div>
-                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.success, marginTop: '2px' }}>
-                        {renderMoney(hoyEfec)}
-                      </div>
-                    </div>
-                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
-                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Transf.</div>
-                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.textPrimary, marginTop: '2px' }}>
-                        {renderMoney(hoyTransf)}
-                      </div>
-                    </div>
-                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
-                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Gastos</div>
-                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.danger, marginTop: '2px' }}>
-                        -{renderMoney(hoyGastos)}
-                      </div>
-                    </div>
-                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
-                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Fiado hoy</div>
-                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.danger, marginTop: '2px' }}>
-                        {renderMoney(hoyFiado)}
-                      </div>
-                    </div>
-                  </div>
-                </CollapsibleSection>
-              );
-            })()}
-
             {/* Tarjetas financieras */}
             {isOwner ? (
               <section
@@ -5310,6 +5240,61 @@ export default function App() {
                 </div>
               </section>
             )}
+
+            {/* Cierre de caja hoy (debajo de las 4 métricas y arriba de Reparto 50/50 — sin gastos) */}
+            {isOwner && (() => {
+              let hoyEfec = 0;
+              let hoyTransf = 0;
+              let hoyFiado = 0;
+              data.services.forEach((s) => {
+                if (!s.createdAt || getLocalDayKey(new Date(s.createdAt)) !== currentDayKey) return;
+                const pmL = String(s.paymentMethod || 'Efectivo').trim().toLowerCase();
+                const val = Number(s.price) || 0;
+                if (pmL === 'fiado') hoyFiado += val;
+                else if (pmL.includes('transf')) hoyTransf += val;
+                else hoyEfec += val;
+              });
+              const totalAEntregarHoy = hoyEfec + hoyTransf;
+
+              return (
+                <CollapsibleSection
+                  title="Cierre de caja hoy"
+                  subtitle={`A entregar hoy: ${renderMoney(totalAEntregarHoy)} • Toca para abrir`}
+                  isOpen={openStatsBlocks.cierreCaja}
+                  onToggle={() =>
+                    setOpenStatsBlocks((prev) => ({ ...prev, cierreCaja: !prev.cierreCaja }))
+                  }
+                  theme={theme}
+                >
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px' }}>
+                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.borderStrong}`, borderRadius: '10px', padding: '7px' }}>
+                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>A entregar</div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.success, marginTop: '2px' }}>
+                        {renderMoney(totalAEntregarHoy)}
+                      </div>
+                    </div>
+                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
+                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Efectivo</div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.success, marginTop: '2px' }}>
+                        {renderMoney(hoyEfec)}
+                      </div>
+                    </div>
+                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
+                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Transf.</div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.textPrimary, marginTop: '2px' }}>
+                        {renderMoney(hoyTransf)}
+                      </div>
+                    </div>
+                    <div style={{ backgroundColor: theme.cardSubtle, border: `1px solid ${theme.border}`, borderRadius: '10px', padding: '7px' }}>
+                      <div style={{ fontSize: '9.5px', color: theme.textMuted }}>Fiado hoy</div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: theme.danger, marginTop: '2px' }}>
+                        {renderMoney(hoyFiado)}
+                      </div>
+                    </div>
+                  </div>
+                </CollapsibleSection>
+              );
+            })()}
 
             {/* Reparto 50/50 entre los 2 Administradores / Dueños */}
             {isOwner && (
