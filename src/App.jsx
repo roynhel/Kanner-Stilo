@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
-const APP_VERSION = 'v1.2';
+const APP_VERSION = 'v1.2.1';
 const STORAGE_KEY = 'kanner_stilo_persistent_data_v1';
 const SYNC_ROW_ID = 'kanner_stilo_main_state';
 const SYNC_TABLE = 'kanner_stilo_sync';
@@ -1390,6 +1390,45 @@ function KannerStiloApp() {
     setHeroDaysInput(String(data.heroTotalDays !== undefined ? data.heroTotalDays : 30));
   }, [data.heroTotalDays]);
 
+  const [barberHomePrefs, setBarberHomePrefs] = useState(() => {
+    try {
+      const raw = localStorage.getItem('kanner_stilo_barber_home_prefs_v1');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const activeBarberPrefs = useMemo(() => {
+    const uKey = sanitizeUsernameInput(sessionUser?.username) || 'default';
+    const saved = barberHomePrefs?.[uKey] || {};
+    return {
+      heroMainMode: saved.heroMainMode || 'hoy', // 'hoy' | 'semana' | 'mes' | 'tu_ganancia_hoy'
+      card1Mode: saved.card1Mode || 'cortes_semana', // 'cortes_semana' | 'cortes_hoy' | 'generado_mes'
+      card2Mode: saved.card2Mode || 'tu_pct_7d', // 'tu_pct_7d' | 'generado_hoy' | 'generado_mes'
+      card3Mode: saved.card3Mode || 'fiados', // 'fiados' | 'cortes_hoy' | 'tu_pct_mes'
+    };
+  }, [barberHomePrefs, sessionUser]);
+
+  const updateActiveBarberPref = (patchObj) => {
+    const uKey = sanitizeUsernameInput(sessionUser?.username) || 'default';
+    setBarberHomePrefs((prev) => {
+      const next = {
+        ...(prev || {}),
+        [uKey]: {
+          ...((prev && prev[uKey]) || {}),
+          ...patchObj,
+        },
+      };
+      try {
+        localStorage.setItem('kanner_stilo_barber_home_prefs_v1', JSON.stringify(next));
+      } catch {
+        // Ignorar
+      }
+      return next;
+    });
+  };
+
   const [openCfg, setOpenCfg] = useState({
     apariencia: true,
     usuarios: false,
@@ -1696,7 +1735,12 @@ function KannerStiloApp() {
       setSessionUser(sessionObj);
       setLoginPin('');
       setActiveTab('inicio');
-      showToast(`Bienvenido a Kanner Stilo • ${getActorLabel(sessionObj, resolvedRole)}`);
+      triggerActionAnim(
+        'login',
+        'Sesión abierta',
+        getActorLabel(sessionObj, resolvedRole),
+        '¡Listo!'
+      );
     } finally {
       setLoginSubmitting(false);
     }
@@ -1735,8 +1779,11 @@ function KannerStiloApp() {
         // Ignorar
       }
     }
-    setSessionUser(null);
-    showToast('Sesión cerrada');
+    const closingLabel = getActorLabel(sessionUser, selectedRoleMode);
+    triggerActionAnim('logout', 'Sesión cerrada', closingLabel, 'Hasta pronto');
+    setTimeout(() => {
+      setSessionUser(null);
+    }, 420);
   };
 
   // --- Barberos, Administradores (50/50) y Porcentajes ---
@@ -2316,6 +2363,33 @@ function KannerStiloApp() {
     const myPct = !isOwner ? getBarberPctByUsername(sessionUser?.username) : 0;
     const myLast7Earned = !isOwner ? Math.round((weekOrWindowTotal * myPct) / 100) : 0;
 
+    let monthTotal = 0;
+    let monthCuts = 0;
+    const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const myUserCheck = sanitizeUsernameInput(sessionUser?.username);
+
+    data.services.forEach((svc) => {
+      if (!isOwner) {
+        const belongs =
+          sanitizeUsernameInput(svc.barberUsername) === myUserCheck ||
+          sanitizeUsernameInput(svc.createdByUsername) === myUserCheck;
+        if (!belongs) return;
+      }
+      if (!svc.createdAt) return;
+      const dt = new Date(svc.createdAt);
+      if (Number.isNaN(dt.getTime())) return;
+      const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      if (ym === curYm) {
+        monthCuts += 1;
+        if (String(svc.paymentMethod || '').trim().toLowerCase() !== 'fiado') {
+          monthTotal += Number(svc.price) || 0;
+        }
+      }
+    });
+
+    const myTodayEarned = !isOwner ? Math.round((todayTotal * myPct) / 100) : 0;
+    const myMonthEarned = !isOwner ? Math.round((monthTotal * myPct) / 100) : 0;
+
     return {
       todayTotal,
       allTotal: weekOrWindowTotal,
@@ -2325,6 +2399,10 @@ function KannerStiloApp() {
       fiadoCount,
       myPct,
       myLast7Earned,
+      monthTotal,
+      monthCuts,
+      myTodayEarned,
+      myMonthEarned,
     };
   }, [data.services, data.heroTotalDays, visibleServices, currentDayKey, isOwner, getBarberPctByUsername, sessionUser]);
 
@@ -3283,9 +3361,28 @@ function KannerStiloApp() {
         const isNegative = actionAnim.kind === 'expense' || actionAnim.kind === 'delete';
         const isPayout = actionAnim.kind === 'payout';
         const isVersion = actionAnim.kind === 'version';
-        const accentColor = isNegative ? theme.danger : isVersion ? theme.silverText : theme.success;
-        const accentBg = isNegative ? theme.dangerBg : isVersion ? theme.silverSoft : theme.successBg;
-        const iconChar = isNegative ? '−' : isPayout ? '$' : isVersion ? '★' : '✓';
+        const isAuth = actionAnim.kind === 'login' || actionAnim.kind === 'logout';
+        const accentColor = isNegative
+          ? theme.danger
+          : isVersion || isAuth
+          ? theme.silverText
+          : theme.success;
+        const accentBg = isNegative
+          ? theme.dangerBg
+          : isVersion || isAuth
+          ? theme.silverSoft
+          : theme.successBg;
+        const iconChar = isNegative
+          ? '−'
+          : isPayout
+          ? '$'
+          : isVersion
+          ? '★'
+          : actionAnim.kind === 'login'
+          ? '▶'
+          : actionAnim.kind === 'logout'
+          ? '■'
+          : '✓';
 
         return (
           <div
@@ -3707,7 +3804,15 @@ function KannerStiloApp() {
                     textTransform: 'uppercase',
                   }}
                 >
-                  {isOwner ? 'Generado hoy' : 'Generado por ti hoy'}
+                  {isOwner
+                    ? 'Generado hoy'
+                    : activeBarberPrefs.heroMainMode === 'semana'
+                    ? 'Generado por ti (7 días)'
+                    : activeBarberPrefs.heroMainMode === 'mes'
+                    ? 'Generado por ti en el mes'
+                    : activeBarberPrefs.heroMainMode === 'tu_ganancia_hoy'
+                    ? `Tu ganancia hoy (${summaryMetrics.myPct}%)`
+                    : 'Generado por ti hoy'}
                 </span>
                 <span
                   style={{
@@ -3733,7 +3838,17 @@ function KannerStiloApp() {
                   color: theme.heroAmountColor,
                 }}
               >
-                {hideAmounts ? '••••••' : formatMoney(summaryMetrics.todayTotal)}
+                {hideAmounts
+                  ? '••••••'
+                  : isOwner
+                  ? formatMoney(summaryMetrics.todayTotal)
+                  : activeBarberPrefs.heroMainMode === 'semana'
+                  ? formatMoney(summaryMetrics.allTotal)
+                  : activeBarberPrefs.heroMainMode === 'mes'
+                  ? formatMoney(summaryMetrics.monthTotal)
+                  : activeBarberPrefs.heroMainMode === 'tu_ganancia_hoy'
+                  ? formatMoney(summaryMetrics.myTodayEarned)
+                  : formatMoney(summaryMetrics.todayTotal)}
               </div>
 
               {isOwner ? (
@@ -3796,68 +3911,163 @@ function KannerStiloApp() {
                 </div>
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
-                  <div
-                    style={{
-                      background: theme.heroSubCard,
-                      border: `1px solid ${theme.heroSubBorder}`,
-                      borderRadius: '12px',
-                      padding: '8px 8px',
-                    }}
-                  >
-                    <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
-                      Cortes semana
-                    </div>
-                    <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
-                      {summaryMetrics.allCount} {summaryMetrics.allCount === 1 ? 'corte' : 'cortes'}
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      background: theme.heroSubCard,
-                      border: `1px solid ${theme.heroSubBorder}`,
-                      borderRadius: '12px',
-                      padding: '8px 8px',
-                    }}
-                  >
-                    <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
-                      Tu {summaryMetrics.myPct}% (7d)
-                    </div>
-                    <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
-                      {renderMoney(summaryMetrics.myLast7Earned)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => navigateTab('fiados')}
-                    style={{
-                      background: summaryMetrics.fiadoCount > 0 ? 'rgba(255, 90, 103, 0.24)' : theme.heroSubCard,
-                      border: summaryMetrics.fiadoCount > 0 ? '1.5px solid #FF5A67' : `1px solid ${theme.heroSubBorder}`,
-                      borderRadius: '12px',
-                      padding: '8px 8px',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontSize: '9.5px',
-                        color: summaryMetrics.fiadoCount > 0 ? '#FF8A94' : theme.heroMuted,
-                        fontWeight: 800,
-                      }}
-                    >
-                      Fiados ({summaryMetrics.fiadoCount})
-                    </div>
-                    <div
-                      style={{
-                        fontSize: '13.5px',
-                        fontWeight: 900,
-                        color: summaryMetrics.fiadoCount > 0 ? '#FF5A67' : theme.heroSubValue,
-                        marginTop: '2px',
-                      }}
-                    >
-                      {renderMoney(summaryMetrics.fiadoTotal)}
-                    </div>
-                  </button>
+                  {[activeBarberPrefs.card1Mode, activeBarberPrefs.card2Mode, activeBarberPrefs.card3Mode].map((mode, slotIdx) => {
+                    if (mode === 'cortes_hoy') {
+                      return (
+                        <div
+                          key={slotIdx}
+                          style={{
+                            background: theme.heroSubCard,
+                            border: `1px solid ${theme.heroSubBorder}`,
+                            borderRadius: '12px',
+                            padding: '8px 8px',
+                          }}
+                        >
+                          <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
+                            Cortes hoy
+                          </div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                            {summaryMetrics.todayCount} {summaryMetrics.todayCount === 1 ? 'corte' : 'cortes'}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (mode === 'generado_hoy') {
+                      return (
+                        <div
+                          key={slotIdx}
+                          style={{
+                            background: theme.heroSubCard,
+                            border: `1px solid ${theme.heroSubBorder}`,
+                            borderRadius: '12px',
+                            padding: '8px 8px',
+                          }}
+                        >
+                          <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
+                            Generado hoy
+                          </div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                            {renderMoney(summaryMetrics.todayTotal)}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (mode === 'generado_mes') {
+                      return (
+                        <div
+                          key={slotIdx}
+                          style={{
+                            background: theme.heroSubCard,
+                            border: `1px solid ${theme.heroSubBorder}`,
+                            borderRadius: '12px',
+                            padding: '8px 8px',
+                          }}
+                        >
+                          <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
+                            Generado mes
+                          </div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                            {renderMoney(summaryMetrics.monthTotal)}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (mode === 'tu_pct_mes') {
+                      return (
+                        <div
+                          key={slotIdx}
+                          style={{
+                            background: theme.heroSubCard,
+                            border: `1px solid ${theme.heroSubBorder}`,
+                            borderRadius: '12px',
+                            padding: '8px 8px',
+                          }}
+                        >
+                          <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
+                            Tu {summaryMetrics.myPct}% (mes)
+                          </div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                            {renderMoney(summaryMetrics.myMonthEarned)}
+                          </div>
+                        </div>
+                      );
+                    }
+                    if (mode === 'fiados') {
+                      return (
+                        <button
+                          key={slotIdx}
+                          type="button"
+                          onClick={() => navigateTab('fiados')}
+                          style={{
+                            background: summaryMetrics.fiadoCount > 0 ? 'rgba(255, 90, 103, 0.24)' : theme.heroSubCard,
+                            border: summaryMetrics.fiadoCount > 0 ? '1.5px solid #FF5A67' : `1px solid ${theme.heroSubBorder}`,
+                            borderRadius: '12px',
+                            padding: '8px 8px',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontSize: '9.5px',
+                              color: summaryMetrics.fiadoCount > 0 ? '#FF8A94' : theme.heroMuted,
+                              fontWeight: 800,
+                            }}
+                          >
+                            Fiados ({summaryMetrics.fiadoCount})
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '13.5px',
+                              fontWeight: 900,
+                              color: summaryMetrics.fiadoCount > 0 ? '#FF5A67' : theme.heroSubValue,
+                              marginTop: '2px',
+                            }}
+                          >
+                            {renderMoney(summaryMetrics.fiadoTotal)}
+                          </div>
+                        </button>
+                      );
+                    }
+                    if (mode === 'tu_pct_7d') {
+                      return (
+                        <div
+                          key={slotIdx}
+                          style={{
+                            background: theme.heroSubCard,
+                            border: `1px solid ${theme.heroSubBorder}`,
+                            borderRadius: '12px',
+                            padding: '8px 8px',
+                          }}
+                        >
+                          <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
+                            Tu {summaryMetrics.myPct}% (7d)
+                          </div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                            {renderMoney(summaryMetrics.myLast7Earned)}
+                          </div>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div
+                        key={slotIdx}
+                        style={{
+                          background: theme.heroSubCard,
+                          border: `1px solid ${theme.heroSubBorder}`,
+                          borderRadius: '12px',
+                          padding: '8px 8px',
+                        }}
+                      >
+                        <div style={{ fontSize: '9.5px', color: theme.heroMuted, fontWeight: 700 }}>
+                          Cortes semana
+                        </div>
+                        <div style={{ fontSize: '13.5px', fontWeight: 900, color: theme.heroSubValue, marginTop: '2px' }}>
+                          {summaryMetrics.allCount} {summaryMetrics.allCount === 1 ? 'corte' : 'cortes'}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -6595,6 +6805,79 @@ function KannerStiloApp() {
                 </>
               )}
             </CollapsibleSection>
+
+            {!isOwner && (
+              <CollapsibleSection
+                title="Qué mostrar en mi inicio"
+                subtitle="Elige qué ves arriba y en los 3 cuadros de tu tarjeta"
+                isOpen={true}
+                onToggle={() => {}}
+                theme={theme}
+              >
+                <div>
+                  <label style={{ fontSize: '11px', color: theme.textSecondary, display: 'block', marginBottom: '4px' }}>
+                    Monto principal arriba ("Generado por ti...")
+                  </label>
+                  <select
+                    value={activeBarberPrefs.heroMainMode}
+                    onChange={(e) => updateActiveBarberPref({ heroMainMode: e.target.value })}
+                    style={baseInputStyle}
+                  >
+                    <option value="hoy">Todo lo generado hoy</option>
+                    <option value="semana">Todo lo generado en la semana (7 días)</option>
+                    <option value="mes">Todo lo generado en el mes</option>
+                    <option value="tu_ganancia_hoy">Tu ganancia de hoy ({summaryMetrics.myPct}%)</option>
+                  </select>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
+                  <div>
+                    <label style={{ fontSize: '10px', color: theme.textSecondary, display: 'block', marginBottom: '3px' }}>
+                      Cuadro 1
+                    </label>
+                    <select
+                      value={activeBarberPrefs.card1Mode}
+                      onChange={(e) => updateActiveBarberPref({ card1Mode: e.target.value })}
+                      style={{ ...baseInputStyle, padding: '7px 6px', fontSize: '11.5px' }}
+                    >
+                      <option value="cortes_semana">Cortes semana</option>
+                      <option value="cortes_hoy">Cortes hoy</option>
+                      <option value="generado_mes">Generado mes</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '10px', color: theme.textSecondary, display: 'block', marginBottom: '3px' }}>
+                      Cuadro 2
+                    </label>
+                    <select
+                      value={activeBarberPrefs.card2Mode}
+                      onChange={(e) => updateActiveBarberPref({ card2Mode: e.target.value })}
+                      style={{ ...baseInputStyle, padding: '7px 6px', fontSize: '11.5px' }}
+                    >
+                      <option value="tu_pct_7d">Tu % (7d)</option>
+                      <option value="generado_hoy">Generado hoy</option>
+                      <option value="generado_mes">Generado mes</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '10px', color: theme.textSecondary, display: 'block', marginBottom: '3px' }}>
+                      Cuadro 3
+                    </label>
+                    <select
+                      value={activeBarberPrefs.card3Mode}
+                      onChange={(e) => updateActiveBarberPref({ card3Mode: e.target.value })}
+                      style={{ ...baseInputStyle, padding: '7px 6px', fontSize: '11.5px' }}
+                    >
+                      <option value="fiados">Fiados</option>
+                      <option value="cortes_hoy">Cortes hoy</option>
+                      <option value="tu_pct_mes">Tu % (mes)</option>
+                    </select>
+                  </div>
+                </div>
+              </CollapsibleSection>
+            )}
 
             {isOwner && (
               <>
