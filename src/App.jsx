@@ -1405,6 +1405,19 @@ function KannerStiloApp() {
 
   const toggleCfg = (k) => setOpenCfg((prev) => ({ ...prev, [k]: !prev[k] }));
 
+  const showToast = useCallback((msg) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(''), 1800);
+  }, []);
+
+  const triggerActionAnim = useCallback((kind, badge, title, amount) => {
+    const id = Date.now() + Math.random();
+    setActionAnim({ id, kind, badge, title, amount });
+    setTimeout(() => {
+      setActionAnim((prev) => (prev && prev.id === id ? null : prev));
+    }, 900);
+  }, []);
+
   // Animación limpia al entrar o actualizar a una nueva versión (sin lista de novedades)
   useEffect(() => {
     const VERSION_SEEN_KEY = 'kanner_stilo_last_seen_version_v1';
@@ -1496,19 +1509,6 @@ function KannerStiloApp() {
       clearInterval(checkTimer);
     };
   }, [sessionUser]);
-
-  const showToast = useCallback((msg) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg(''), 1800);
-  }, []);
-
-  const triggerActionAnim = useCallback((kind, badge, title, amount) => {
-    const id = Date.now() + Math.random();
-    setActionAnim({ id, kind, badge, title, amount });
-    setTimeout(() => {
-      setActionAnim((prev) => (prev && prev.id === id ? null : prev));
-    }, 900);
-  }, []);
 
   const renderMoney = (val) => (hideAmounts ? '••••••' : formatMoney(val));
 
