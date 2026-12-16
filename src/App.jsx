@@ -528,7 +528,69 @@ function getMonthIndexFromYM(ymStr, fallbackIdx) {
   return fallbackIdx;
 }
 
-export default function App() {
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, errorMsg: String(error?.message || error || 'Error de renderizado') };
+  }
+  componentDidCatch(error, info) {
+    console.error('Kanner Stilo ErrorBoundary:', error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          style={{
+            minHeight: '100dvh',
+            backgroundColor: '#07080A',
+            color: '#FFFFFF',
+            fontFamily: 'sans-serif',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '24px',
+            textAlign: 'center',
+            gap: '12px',
+          }}
+        >
+          <div style={{ fontSize: '18px', fontWeight: 900 }}>Kanner Stilo</div>
+          <div style={{ fontSize: '13px', color: '#CBD5E1', maxWidth: '340px' }}>
+            Ocurrió un problema al cargar la vista: {this.state.errorMsg}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                localStorage.removeItem('kanner_stilo_last_seen_version_v1');
+              } catch {}
+              this.setState({ hasError: false, errorMsg: '' });
+              window.location.reload();
+            }}
+            style={{
+              padding: '11px 18px',
+              borderRadius: '12px',
+              border: '1px solid #E2E8F0',
+              backgroundColor: '#FFFFFF',
+              color: '#090B0E',
+              fontSize: '13px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            Recargar aplicación
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function KannerStiloApp() {
   const [sessionUser, setSessionUser] = useState(() => {
     try {
       const raw = localStorage.getItem(SESSION_USER_KEY);
@@ -8839,5 +8901,13 @@ export default function App() {
         </div>
       </nav>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <KannerStiloApp />
+    </AppErrorBoundary>
   );
 }
